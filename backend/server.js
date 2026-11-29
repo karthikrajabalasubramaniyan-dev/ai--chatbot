@@ -819,7 +819,7 @@ app.post(["/api/v1/chat", "/api/chat"], handleChatRequest);
 // Ultra-fast OpenAI-compatible endpoint with multi-model cascade & Gemini fallback
 // -------------------------------------------------------------
 async function handleGroqChatRequest(req, res) {
-  const { message, history, session_id, liveWeb = true, image, images, attachment } = req.body;
+  const { message, history, session_id, liveWeb = true, image, images, attachment, model: requestedModel } = req.body;
 
   if (!message && !image && !(images && images.length) && !attachment) {
     return res.status(400).json({ error: "Message or image is required" });
@@ -932,19 +932,36 @@ async function handleGroqChatRequest(req, res) {
   });
 
   // Candidate models: Groq vision models if image is attached, else standard Groq cascade
+  let primaryModel = "llama-3.3-70b-versatile";
+  if (requestedModel) {
+    if (requestedModel === "groq-oss" || requestedModel === "openai/gpt-oss-20b") {
+      primaryModel = "openai/gpt-oss-20b";
+    } else if (requestedModel === "openai/gpt-oss-120b") {
+      primaryModel = "openai/gpt-oss-120b";
+    } else if (requestedModel === "groq" || requestedModel === "groq-70b" || requestedModel === "llama-3.3-70b-versatile") {
+      primaryModel = "llama-3.3-70b-versatile";
+    } else {
+      primaryModel = requestedModel;
+    }
+  }
+
+  const defaultCascade = [
+    primaryModel,
+    ...(primaryModel === "openai/gpt-oss-20b" ? ["openai/gpt-oss-120b"] : []),
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant",
+    "qwen/qwen3.8-27b"
+  ];
+
   const candidateModels = hasImage
     ? [
       "meta-llama/llama-4-scout-17b-16e-instruct",
       "llama-3.2-11b-vision-preview",
       "llama-3.2-90b-vision-preview"
     ]
-    : [
-      "llama-3.3-70b-versatile",
-      "llama-3.1-8b-instant",
-      "qwen/qwen3.8-27b",
-      "openai/gpt-oss-120b",
-      "openai/gpt-oss-20b"
-    ];
+    : [...new Set(defaultCascade)];
 
   let reply = null;
   let successfulModel = null;

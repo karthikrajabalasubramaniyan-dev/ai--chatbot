@@ -38,16 +38,33 @@ export default function ChatArea({
   // Study Modes: "2-marks" | "16-marks" | "unit-summary" | "tanglish-explain"
   const [studyMode, setStudyMode] = useState("16-marks");
 
-  // Selected Model for Chat Bar: "gemini" | "groq"
+  // Selected Model for Chat Bar
   const [inputModel, setInputModel] = useState(() => {
-    return activeModel === "groq" || activeModel === "hf" ? "groq" : "gemini";
+    return activeModel === "hf" ? "groq" : (activeModel || "groq");
   });
 
   useEffect(() => {
-    if (activeModel === "groq" || activeModel === "hf" || activeModel === "gemini") {
+    if (activeModel) {
       setInputModel(activeModel === "hf" ? "groq" : activeModel);
     }
   }, [activeModel]);
+
+  const getModelStatusLabel = (model) => {
+    switch (model) {
+      case "groq":
+        return "Groq Llama 3.3 70B";
+      case "groq-oss":
+        return "Groq GPT-OSS 20B";
+      case "gemini":
+        return "Gemini 2.5 Flash";
+      case "openai":
+        return "OpenAI GPT-4o-mini";
+      case "claude":
+        return "Claude 3.5 Sonnet";
+      default:
+        return "Groq Llama 3.3 70B";
+    }
+  };
 
   // Live Web (2001–2026) Grounding & Live Search toggle
   const [liveWebEnabled, setLiveWebEnabled] = useState(true);
@@ -477,7 +494,7 @@ export default function ChatArea({
             {/* Top Status Pill */}
             <div className="bento-status-pill">
               <span className="status-dot"></span>
-              <span>● {inputModel === "groq" ? "Groq Llama 3.3 70B" : "Gemini 2.5 Flash"} • 2001–2026 Live Grounding</span>
+              <span>● {getModelStatusLabel(inputModel)} • 2001–2026 Live Grounding</span>
             </div>
 
             <h1 className="welcome-title">
@@ -602,7 +619,10 @@ export default function ChatArea({
                   aria-label="Select AI Model"
                 >
                   <option value="groq">Groq 70B</option>
+                  <option value="groq-oss">Groq GPT-OSS 20B</option>
                   <option value="gemini">Gemini</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="claude">Claude</option>
                 </select>
               </div>
 

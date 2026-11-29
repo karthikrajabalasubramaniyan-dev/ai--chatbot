@@ -245,7 +245,7 @@ export default function App() {
       }));
 
       const effectiveModel = modelOverride || selectedModel || "gemini";
-      const isGroq = effectiveModel === "groq" || effectiveModel === "hf" || effectiveModel === "huggingface";
+      const isGroq = effectiveModel === "groq" || effectiveModel === "groq-oss" || effectiveModel === "hf" || effectiveModel === "huggingface";
       const targetEndpoint = isGroq ? GROQ_CHAT_URL : BACKEND_URL;
 
       let promptMessage = text;
@@ -272,11 +272,18 @@ export default function App() {
         }
       }
 
+      let groqModelParam = "llama-3.3-70b-versatile";
+      if (effectiveModel === "groq-oss") {
+        groqModelParam = "openai/gpt-oss-20b";
+      } else if (effectiveModel === "groq" || effectiveModel === "groq-70b") {
+        groqModelParam = "llama-3.3-70b-versatile";
+      }
+
       const requestPayload = {
         message: promptMessage,
         history: apiHistory,
         session_id: targetConvId,
-        model: isGroq ? "llama-3.3-70b-versatile" : effectiveModel,
+        model: isGroq ? groqModelParam : effectiveModel,
         attachment: payloadAttachment,
         image: isImage ? imageBase64Url : null,
         images: isImage && imageBase64Url ? [imageBase64Url] : [],

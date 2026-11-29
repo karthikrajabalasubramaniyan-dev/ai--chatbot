@@ -96,8 +96,9 @@ export default function SettingsModal({ isOpen, onClose, settings, onSave }) {
               onChange={(e) => setDefaultModel(e.target.value)}
               className="settings-select"
             >
+              <option value="groq">Groq 70B (Llama 3.3)</option>
+              <option value="groq-oss">Groq GPT-OSS 20B</option>
               <option value="gemini">Gemini 2.5 Flash (Default)</option>
-              <option value="groq">Groq GPT-OSS 20B</option>
               <option value="openai">OpenAI GPT-4o-mini</option>
               <option value="claude">Anthropic Claude 3.5 Sonnet</option>
             </select>
