@@ -28,7 +28,11 @@ export default function ChatArea({
   isSidebarOpen,
   activeModel,
   onChangeModel,
-  onOpenSettings
+  onOpenSettings,
+  activeWorkspace = "general",
+  onSelectWorkspace,
+  externalPrompt,
+  onClearExternalPrompt
 }) {
   const [input, setInput] = useState("");
   const [voiceStatus, setVoiceStatus] = useState("idle");
@@ -37,6 +41,26 @@ export default function ChatArea({
   const [appMode, setAppMode] = useState("chat");
   // Study Modes: "2-marks" | "16-marks" | "unit-summary" | "tanglish-explain"
   const [studyMode, setStudyMode] = useState("16-marks");
+
+  // Sync workspace switch with appMode if study is selected
+  useEffect(() => {
+    if (activeWorkspace === "study") {
+      setAppMode("study");
+    } else if (activeWorkspace === "general" || activeWorkspace === "dsa") {
+      setAppMode("chat");
+    }
+  }, [activeWorkspace]);
+
+  // Handle external prompt insertion from Prompt Vault
+  useEffect(() => {
+    if (externalPrompt) {
+      setInput(externalPrompt);
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+      }
+      onClearExternalPrompt?.();
+    }
+  }, [externalPrompt, onClearExternalPrompt]);
 
   // Selected Model for Chat Bar
   const [inputModel, setInputModel] = useState(() => {

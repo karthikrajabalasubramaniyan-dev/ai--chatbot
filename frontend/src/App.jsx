@@ -57,6 +57,8 @@ export default function App() {
 
   // AI Model States (Default to Gemini)
   const [selectedModel, setSelectedModel] = useState("gemini");
+  const [activeWorkspace, setActiveWorkspace] = useState("general");
+  const [externalPrompt, setExternalPrompt] = useState(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settings, setSettings] = useState({
     defaultModel: "gemini",
@@ -524,6 +526,17 @@ export default function App() {
     });
   };
 
+  // Toggle pin conversation
+  const handleTogglePinConversation = (id) => {
+    setConversations(prev => {
+      const target = prev.find(c => c.id === id);
+      if (!target) return prev;
+      const updated = { ...target, isPinned: !target.isPinned };
+      saveConversationToBackend(updated);
+      return prev.map(c => c.id === id ? updated : c);
+    });
+  };
+
   // Start a new blank chat
   const handleNewChat = () => {
     stopAudio();
@@ -561,6 +574,7 @@ export default function App() {
         onSelectConversation={handleSelectConversation}
         onDeleteConversation={handleDeleteConversation}
         onRenameConversation={handleRenameConversation}
+        onTogglePinConversation={handleTogglePinConversation}
         onNewChat={handleNewChat}
         onClearAll={handleClearAll}
         onLogout={handleLogout}
@@ -570,6 +584,16 @@ export default function App() {
         onClose={() => {
           setIsMobileSidebarOpen(false);
           setIsSidebarCollapsed(true);
+        }}
+        user={user}
+        activeWorkspace={activeWorkspace}
+        onSelectWorkspace={(ws) => {
+          setActiveWorkspace(ws);
+          setIsMobileSidebarOpen(false);
+        }}
+        onSelectPromptTemplate={(template) => {
+          setExternalPrompt(template);
+          setIsMobileSidebarOpen(false);
         }}
       />
 
@@ -601,6 +625,10 @@ export default function App() {
         onChangeModel={setSelectedModel}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onStudyAgent={handleStudyAgent}
+        activeWorkspace={activeWorkspace}
+        onSelectWorkspace={setActiveWorkspace}
+        externalPrompt={externalPrompt}
+        onClearExternalPrompt={() => setExternalPrompt(null)}
       />
 
       {/* Glassmorphic Settings Modal */}
