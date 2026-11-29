@@ -226,10 +226,10 @@ export default function Sidebar({
 
   return (
     <>
-      {/* Mobile Overlay */}
-      {isOpen && <div className="sidebar-overlay" onClick={onClose}></div>}
+      {/* Mobile / Tablet Overlay Backdrop */}
+      {isOpen && <div className="sidebar-overlay" onClick={onClose} aria-label="Close sidebar overlay"></div>}
 
-      <aside className={`sidebar glass-panel ${isOpen ? "open" : ""}`}>
+      <aside className={`sidebar ${isOpen ? "open" : "closed"}`}>
         {/* Header */}
         <div className="sidebar-header">
           <button className="new-chat-btn" onClick={onNewChat}>
@@ -237,11 +237,11 @@ export default function Sidebar({
             <span>New Chat</span>
           </button>
           
-          <button className="toggle-sidebar-btn desktop-only" onClick={onClose} title="Close sidebar">
+          <button className="toggle-sidebar-btn desktop-close-btn" onClick={onClose} title="Close sidebar">
             <PanelLeftClose size={18} />
           </button>
 
-          <button className="toggle-sidebar-btn mobile-only-btn" onClick={onClose} title="Close sidebar">
+          <button className="toggle-sidebar-btn mobile-close-btn" onClick={onClose} title="Close sidebar">
             <X size={18} />
           </button>
         </div>

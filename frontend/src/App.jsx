@@ -48,11 +48,11 @@ export default function App() {
   });
 
   const [theme, setTheme] = useState(() => {
-    return localStorage.getItem("ai_chatbot_theme") || "dark";
+    const saved = localStorage.getItem("ai_chatbot_theme");
+    return saved === "light" ? "light" : "dark";
   });
 
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
 
   // AI Model States (Default to Gemini)
@@ -500,7 +500,9 @@ export default function App() {
   const handleSelectConversation = (id) => {
     stopAudio();
     setCurrentConversationId(id);
-    setIsMobileSidebarOpen(false);
+    if (window.innerWidth < 1024) {
+      setIsSidebarOpen(false);
+    }
   };
 
   // Delete conversation
@@ -541,7 +543,9 @@ export default function App() {
   const handleNewChat = () => {
     stopAudio();
     setCurrentConversationId(null);
-    setIsMobileSidebarOpen(false);
+    if (window.innerWidth < 1024) {
+      setIsSidebarOpen(false);
+    }
   };
 
   // Clear all chats from history
@@ -580,47 +584,31 @@ export default function App() {
         onLogout={handleLogout}
         theme={theme}
         onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
-        isOpen={isMobileSidebarOpen}
-        onClose={() => {
-          setIsMobileSidebarOpen(false);
-          setIsSidebarCollapsed(true);
-        }}
+        isOpen={isSidebarOpen}
+        onClose={() => setIsSidebarOpen(false)}
         user={user}
         activeWorkspace={activeWorkspace}
         onSelectWorkspace={(ws) => {
           setActiveWorkspace(ws);
-          setIsMobileSidebarOpen(false);
+          if (window.innerWidth < 1024) {
+            setIsSidebarOpen(false);
+          }
         }}
         onSelectPromptTemplate={(template) => {
           setExternalPrompt(template);
-          setIsMobileSidebarOpen(false);
+          if (window.innerWidth < 1024) {
+            setIsSidebarOpen(false);
+          }
         }}
       />
-
-      {/* Floating open sidebar button on desktop when sidebar is collapsed */}
-      {isSidebarCollapsed && (
-        <button
-          className="open-sidebar-btn desktop-only"
-          onClick={() => setIsSidebarCollapsed(false)}
-          title="Open sidebar"
-        >
-          <PanelLeft size={18} />
-        </button>
-      )}
 
       {/* Main Chat Panel */}
       <ChatArea
         conversation={activeConversation}
         onSendMessage={handleSendMessage}
         isLoading={isLoading}
-        onToggleSidebar={() => {
-          if (window.innerWidth <= 768) {
-            setIsMobileSidebarOpen(!isMobileSidebarOpen);
-          } else {
-            setIsSidebarCollapsed(!isSidebarCollapsed);
-          }
-        }}
-        isSidebarOpen={!isSidebarCollapsed}
+        onToggleSidebar={() => setIsSidebarOpen(prev => !prev)}
+        isSidebarOpen={isSidebarOpen}
         activeModel={selectedModel}
         onChangeModel={setSelectedModel}
         onOpenSettings={() => setIsSettingsOpen(true)}
@@ -638,55 +626,6 @@ export default function App() {
         settings={settings}
         onSave={handleSaveSettings}
       />
-
-      <style dangerouslySetInnerHTML={{
-        __html: `
-        .open-sidebar-btn {
-          position: absolute;
-          top: 11px;
-          left: 12px;
-          width: 38px;
-          height: 38px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          border-radius: 10px;
-          border: 1px solid var(--border-color);
-          background-color: var(--bg-sidebar);
-          color: var(--text-muted);
-          z-index: 40;
-        }
-        .open-sidebar-btn:hover {
-          color: var(--text-main);
-          background-color: var(--bg-surface-hover);
-        }
-        
-        .desktop-only {
-          display: flex;
-        }
-        
-        @media (min-width: 769px) {
-          .sidebar {
-            display: ${isSidebarCollapsed ? "none" : "flex"};
-          }
-          .chat-area {
-            margin-left: 0;
-          }
-          
-          .menu-btn {
-            display: ${isSidebarCollapsed ? "flex" : "none"} !important;
-          }
-        }
-        
-        @media (max-width: 768px) {
-          .desktop-only {
-            display: none !important;
-          }
-          .menu-btn {
-            display: flex !important;
-          }
-        }
-      `}} />
     </div>
   );
 }
