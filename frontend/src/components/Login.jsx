@@ -4,7 +4,6 @@ import {
   signInWithEmailAndPassword,
 } from "firebase/auth";
 import { auth } from "../firebase";
-import "./Login.css";
 
 function Login() {
   const [isSignup, setIsSignup] = useState(false);
@@ -21,10 +20,10 @@ function Login() {
     try {
       if (isSignup) {
         await createUserWithEmailAndPassword(auth, email, password);
-        setMessage("Account created successfully! 🎉");
+        setMessage("Account created successfully!");
       } else {
         await signInWithEmailAndPassword(auth, email, password);
-        setMessage("Login successful! ✅");
+        setMessage("Login successful!");
       }
     } catch (error) {
       if (error.code === "auth/email-already-in-use") {
@@ -47,72 +46,107 @@ function Login() {
   };
 
   return (
-    <div className="karthikai-auth-container">
-      <div className="karthikai-glass-panel">
-        {/* VEXA Logo */}
-        <img
-          src="/karthikai-logo.png"
-          alt="VEXA Logo"
-          className="karthikai-login-logo"
-        />
+    <div className="vexa-auth-container">
+      <div className="vexa-auth-card">
+        {/* Custom Geometric VEXA Emblem SVG */}
+        <div className="vexa-logo-badge" aria-hidden="true">
+          <svg
+            width="36"
+            height="36"
+            viewBox="0 0 36 36"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <defs>
+              <linearGradient
+                id="vexa-v-grad"
+                x1="6"
+                y1="7"
+                x2="30"
+                y2="29"
+                gradientUnits="userSpaceOnUse"
+              >
+                <stop offset="0%" stopColor="#10b981" />
+                <stop offset="100%" stopColor="#06b6d4" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M7.5 8.5L18 28.5L28.5 8.5"
+              stroke="url(#vexa-v-grad)"
+              strokeWidth="3.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M13 8.5L18 18.2L23 8.5"
+              stroke="#fafafa"
+              strokeOpacity="0.9"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
 
-        <h1 className="karthikai-title">VEXA</h1>
+        <h1 className="vexa-auth-title">VEXA</h1>
 
-        <p className="karthikai-subtitle">
-          {isSignup
-            ? "Create your AI assistant account"
-            : "Welcome back to your AI assistant"}
+        <p className="vexa-auth-subtitle">
+          Multi-Model Intelligence • 2001–2026 Grounding
         </p>
 
-        <form className="karthikai-form" onSubmit={handleSubmit}>
-          <div className="input-group">
-            <label>Email Address</label>
+        <form className="vexa-auth-form" onSubmit={handleSubmit}>
+          <div className="vexa-input-group">
+            <label htmlFor="vexa-email">Email Address</label>
             <input
+              id="vexa-email"
               type="email"
               placeholder="Enter your email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
               required
             />
           </div>
 
-          <div className="input-group">
-            <label>Password</label>
+          <div className="vexa-input-group">
+            <label htmlFor="vexa-password">Password</label>
             <input
+              id="vexa-password"
               type="password"
               placeholder="Enter your password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              autoComplete={isSignup ? "new-password" : "current-password"}
               required
             />
           </div>
 
           <button
             type="submit"
-            className="karthikai-btn"
+            className="vexa-auth-btn"
             disabled={loading}
           >
             {loading
               ? "Please wait..."
               : isSignup
                 ? "Create Account"
-                : "Login"}
+                : "Sign In to VEXA"}
           </button>
         </form>
 
         {message && (
-          <p className="login-message">
+          <p className="vexa-login-message">
             {message}
           </p>
         )}
 
-        <div className="toggle-auth">
+        <div className="vexa-toggle-auth">
           {isSignup
             ? "Already have an account?"
             : "Don't have an account?"}
           <button
             type="button"
-            className="switch-button"
+            className="vexa-switch-button"
             onClick={() => {
               setIsSignup(!isSignup);
               setMessage("");
