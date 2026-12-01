@@ -1062,32 +1062,10 @@ export default function ChatArea({
           flex-shrink: 0;
         }
 
-        .message-stream-container {
-          flex-grow: 1;
-          overflow-y: auto;
-          overflow-x: hidden;
-          padding: 1.5rem 1rem;
-          display: flex;
-          flex-direction: column;
-          width: 100%;
-          max-width: 100%;
-          box-sizing: border-box;
-          -webkit-overflow-scrolling: touch;
-        }
-
-        .message-list {
-          width: 100%;
-          max-width: 820px;
-          margin: 0 auto;
-          display: flex;
-          flex-direction: column;
-          box-sizing: border-box;
-        }
-
         .chat-input-container {
-          padding: 0 1.5rem 1.5rem;
+          padding: 0 1.25rem 1.35rem;
           width: 100%;
-          max-width: 820px;
+          max-width: 780px;
           margin: 0 auto;
           display: flex;
           flex-direction: column;
@@ -1387,12 +1365,6 @@ export default function ChatArea({
           }
           .study-desc-text {
             font-size: 0.68rem;
-          }
-          .message-stream-container {
-            padding: 0.75rem 0.5rem;
-          }
-          .message-list {
-            padding-bottom: 1rem;
           }
           .welcome-container {
             margin: auto auto;
