@@ -35,37 +35,79 @@ app.use(cors({
   origin: true,
   credentials: true,
   methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept", "Origin"]
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept", "Origin", "X-User-Id"]
 }));
 app.options("*", cors());
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
-// Settings JSON database path and helpers
-const SETTINGS_FILE = path.join(__dirname, "data", "settings.json");
+// Strict per-user ID extraction & sanitization (prevents cross-user leakage or path traversal)
+function extractUserId(req) {
+  const raw =
+    req?.headers?.["x-user-id"] ||
+    req?.body?.userId ||
+    req?.query?.userId ||
+    "";
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+}
 
-function ensureSettingsDir() {
-  const dir = path.dirname(SETTINGS_FILE);
+// Per-user session & request tracking (strictly keyed by `${userId}:${sessionId}`)
+const userSessionContexts = new Map();
+
+function trackUserRequestContext(userId, sessionId, metadata = {}) {
+  if (!userId) return null;
+  const scopedKey = `${userId}:${sessionId || "default"}`;
+  const existing = userSessionContexts.get(scopedKey) || {
+    userId,
+    sessionId: sessionId || "default",
+    requestCount: 0
+  };
+  const updated = {
+    ...existing,
+    ...metadata,
+    userId,
+    requestCount: existing.requestCount + 1,
+    lastActivityAt: new Date().toISOString()
+  };
+  userSessionContexts.set(scopedKey, updated);
+  return scopedKey;
+}
+
+// Settings JSON database path and helpers (isolated per userId)
+const USERS_DATA_DIR = path.join(__dirname, "data", "users");
+const DEFAULT_SETTINGS = {
+  defaultModel: "groq",
+  apiKeys: {
+    gemini: "",
+    groq: "",
+    openai: "",
+    claude: ""
+  }
+};
+
+function getSettingsFilePath(userId) {
+  if (!userId) return null;
+  return path.join(USERS_DATA_DIR, userId, "settings.json");
+}
+
+function ensureDirForFile(filePath) {
+  const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }
 
-function readSettings() {
+function readSettings(userId = "") {
   try {
-    ensureSettingsDir();
-    if (!fs.existsSync(SETTINGS_FILE)) {
+    const filePath = getSettingsFilePath(userId);
+    if (!filePath || !fs.existsSync(filePath)) {
       return {
-        defaultModel: "groq",
-        apiKeys: {
-          gemini: "",
-          groq: "",
-          openai: "",
-          claude: ""
-        }
+        defaultModel: DEFAULT_SETTINGS.defaultModel,
+        apiKeys: { ...DEFAULT_SETTINGS.apiKeys }
       };
     }
-    const data = fs.readFileSync(SETTINGS_FILE, "utf8");
+    const data = fs.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(data || "{}");
     return {
       defaultModel: parsed.defaultModel || "groq",
@@ -79,21 +121,18 @@ function readSettings() {
   } catch (err) {
     console.error("Error reading settings file:", err);
     return {
-      defaultModel: "groq",
-      apiKeys: {
-        gemini: "",
-        groq: "",
-        openai: "",
-        claude: ""
-      }
+      defaultModel: DEFAULT_SETTINGS.defaultModel,
+      apiKeys: { ...DEFAULT_SETTINGS.apiKeys }
     };
   }
 }
 
-function writeSettings(settings) {
+function writeSettings(userId, settings) {
   try {
-    ensureSettingsDir();
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), "utf8");
+    const filePath = getSettingsFilePath(userId);
+    if (!filePath) return false;
+    ensureDirForFile(filePath);
+    fs.writeFileSync(filePath, JSON.stringify(settings, null, 2), "utf8");
     return true;
   } catch (err) {
     console.error("Error writing settings file:", err);
@@ -169,9 +208,14 @@ app.get(["/api/health", "/api/v1/health"], (req, res) => {
   res.json({ status: "ok", mode: isLive ? "live" : "mock" });
 });
 
-// Settings API endpoints
+// Settings API endpoints (Strictly isolated per userId)
 app.get(["/api/settings", "/api/v1/settings"], (req, res) => {
-  const settings = readSettings();
+  const userId = extractUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required (missing userId)" });
+  }
+
+  const settings = readSettings(userId);
 
   const geminiKey = resolveApiKey("gemini", settings);
   const groqKey = resolveApiKey("groq", settings);
@@ -179,6 +223,7 @@ app.get(["/api/settings", "/api/v1/settings"], (req, res) => {
   const claudeKey = resolveApiKey("claude", settings);
 
   res.json({
+    userId,
     defaultModel: settings.defaultModel,
     apiKeys: {
       gemini: maskKey(geminiKey),
@@ -190,12 +235,17 @@ app.get(["/api/settings", "/api/v1/settings"], (req, res) => {
 });
 
 app.post(["/api/settings", "/api/v1/settings"], (req, res) => {
+  const userId = extractUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required (missing userId)" });
+  }
+
   const { defaultModel, apiKeys } = req.body;
   if (!defaultModel) {
     return res.status(400).json({ error: "defaultModel is required" });
   }
 
-  const currentSettings = readSettings();
+  const currentSettings = readSettings(userId);
   const newSettings = {
     defaultModel,
     apiKeys: {
@@ -221,8 +271,8 @@ app.post(["/api/settings", "/api/v1/settings"], (req, res) => {
     }
   }
 
-  writeSettings(newSettings);
-  res.json({ success: true, settings: newSettings });
+  writeSettings(userId, newSettings);
+  res.json({ success: true, userId, settings: newSettings });
 });
 
 // Mock responses for testing when API key is missing
@@ -699,7 +749,7 @@ async function executeAiGeneration(modelName, apiKey, payload) {
         return await generateGroqResponse(apiKey, payload);
       } catch (groqErr) {
         console.warn("Groq vision attempt failed, delegating to Gemini vision:", sanitizeError(groqErr.message));
-        const settings = readSettings();
+        const settings = readSettings(payload.userId || "");
         const geminiKey = resolveApiKey("gemini", settings);
         if (!isPlaceholderKey(geminiKey)) {
           return await generateGeminiResponse(geminiKey, payload);
@@ -723,6 +773,7 @@ async function executeAiGeneration(modelName, apiKey, payload) {
 // -------------------------------------------------------------
 async function handleChatRequest(req, res) {
   const { message, history, session_id, model, attachment, liveWeb = true, image, images } = req.body;
+  const userId = extractUserId(req);
 
   if (!message && !attachment && !image && !(images && images.length)) {
     return res.status(400).json({ error: "Message or image is required" });
@@ -742,14 +793,16 @@ async function handleChatRequest(req, res) {
     finalAttachment = { data, mimeType, fileName: "image.jpg" };
   }
 
-  const settings = readSettings();
+  const settings = readSettings(userId);
   const activeModel = (model || settings.defaultModel || "groq").toLowerCase();
+  trackUserRequestContext(userId, session_id, { model: activeModel, endpoint: "/api/v1/chat" });
 
   // Resolve API Key for requested model
   const apiKey = resolveApiKey(activeModel, settings);
   const isPlaceholder = isPlaceholderKey(apiKey);
 
   const aiPayload = {
+    userId,
     message: message || "Please analyze this image in detail.",
     history,
     attachment: finalAttachment,
@@ -821,10 +874,13 @@ app.post(["/api/v1/chat", "/api/chat"], handleChatRequest);
 // -------------------------------------------------------------
 async function handleGroqChatRequest(req, res) {
   const { message, history, session_id, liveWeb = true, image, images, attachment, model: requestedModel } = req.body;
+  const userId = extractUserId(req);
 
   if (!message && !image && !(images && images.length) && !attachment) {
     return res.status(400).json({ error: "Message or image is required" });
   }
+
+  trackUserRequestContext(userId, session_id, { model: requestedModel || "groq", endpoint: "/api/groq-chat" });
 
   // Extract attached image if present (via image, images, or attachment)
   const rawImage = image || (Array.isArray(images) && images[0]) || (attachment && attachment.data ? `data:${attachment.mimeType || 'image/jpeg'};base64,${attachment.data}` : null);
@@ -853,12 +909,12 @@ async function handleGroqChatRequest(req, res) {
   }
 
   const effectiveMessage = message || (hasImage ? "Please analyze this attached image in detail." : "");
-  const groqKey = (process.env.GROQ_API_KEY || "").trim();
+  const userSettings = readSettings(userId);
+  const groqKey = resolveApiKey("groq", userSettings).trim();
 
   if (!groqKey || isPlaceholderKey(groqKey)) {
     // If Groq key not configured, check if Gemini can handle it directly
-    const settings = readSettings();
-    const geminiKey = resolveApiKey("gemini", settings);
+    const geminiKey = resolveApiKey("gemini", userSettings);
     if (!isPlaceholderKey(geminiKey)) {
       try {
         const geminiAttachment = hasImage
@@ -1019,8 +1075,7 @@ async function handleGroqChatRequest(req, res) {
 
   let fallbackText = null;
   try {
-    const settings = readSettings();
-    const geminiKey = resolveApiKey("gemini", settings);
+    const geminiKey = resolveApiKey("gemini", userSettings);
     if (!isPlaceholderKey(geminiKey)) {
       const geminiAttachment = hasImage
         ? { data: imageData, mimeType: imageMimeType, fileName: attachment?.fileName || "image.jpg" }
@@ -1451,10 +1506,13 @@ async function handleStudyAgentRequest(req, res) {
       });
     }
 
+    const userId = extractUserId(req);
+    trackUserRequestContext(userId, "study-agent", { model: model || "gemini", endpoint: "/api/study-agent" });
+
     const safeTopic = inputTopic || "Uploaded Anna University CSE Syllabus & Lecture Notes";
     const promptMessage = buildStudyAgentPrompt(mode, safeTopic, extractedNotes);
 
-    const settings = readSettings();
+    const settings = readSettings(userId);
     const activeModel = (model || "gemini").toLowerCase();
     const apiKey = resolveApiKey(activeModel, settings);
 
@@ -1477,6 +1535,7 @@ async function handleStudyAgentRequest(req, res) {
 
     if (modelsToAttempt.length > 0) {
       const aiPayload = {
+        userId,
         message: promptMessage,
         history: []
       };
@@ -1522,34 +1581,35 @@ async function handleStudyAgentRequest(req, res) {
 
 app.post(["/api/study-agent", "/api/v1/study-agent"], handleStudyAgentRequest);
 
-// History REST endpoints
-const HISTORY_FILE = path.join(__dirname, "data", "history.json");
-
-function ensureHistoryDir() {
-  const dir = path.dirname(HISTORY_FILE);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
+// History REST endpoints (Strictly isolated per userId)
+function getHistoryFilePath(userId) {
+  if (!userId) return null;
+  return path.join(USERS_DATA_DIR, userId, "history.json");
 }
 
-function readHistory() {
+function readHistory(userId) {
   try {
-    ensureHistoryDir();
-    if (!fs.existsSync(HISTORY_FILE)) {
+    const filePath = getHistoryFilePath(userId);
+    if (!filePath || !fs.existsSync(filePath)) {
       return [];
     }
-    const data = fs.readFileSync(HISTORY_FILE, "utf8");
-    return JSON.parse(data || "[]");
+    const data = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(data || "[]");
+    if (!Array.isArray(parsed)) return [];
+    // Enforce strict userId ownership filtering
+    return parsed.filter(conv => !conv.userId || conv.userId === userId);
   } catch (err) {
     console.error("Error reading history file:", err);
     return [];
   }
 }
 
-function writeHistory(historyData) {
+function writeHistory(userId, historyData) {
   try {
-    ensureHistoryDir();
-    fs.writeFileSync(HISTORY_FILE, JSON.stringify(historyData, null, 2), "utf8");
+    const filePath = getHistoryFilePath(userId);
+    if (!filePath) return false;
+    ensureDirForFile(filePath);
+    fs.writeFileSync(filePath, JSON.stringify(historyData, null, 2), "utf8");
     return true;
   } catch (err) {
     console.error("Error writing history file:", err);
@@ -1558,47 +1618,71 @@ function writeHistory(historyData) {
 }
 
 app.get(["/api/history", "/api/v1/history"], (req, res) => {
-  const history = readHistory();
+  const userId = extractUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required (missing userId)" });
+  }
+  const history = readHistory(userId);
   res.json(history);
 });
 
 app.post(["/api/history", "/api/v1/history"], (req, res) => {
+  const userId = extractUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required (missing userId)" });
+  }
+
   const conversation = req.body;
   if (!conversation || !conversation.id) {
     return res.status(400).json({ error: "Invalid conversation structure" });
   }
 
-  let history = readHistory();
+  let history = readHistory(userId);
   const index = history.findIndex(c => c.id === conversation.id);
+  const scopedConversation = {
+    ...conversation,
+    userId
+  };
 
   if (index > -1) {
     history[index] = {
       ...history[index],
-      ...conversation,
+      ...scopedConversation,
+      userId,
       updatedAt: new Date().toISOString()
     };
   } else {
     history.unshift({
-      ...conversation,
-      createdAt: conversation.createdAt || new Date().toISOString(),
+      ...scopedConversation,
+      createdAt: scopedConversation.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
     });
   }
 
-  writeHistory(history);
-  res.json({ success: true, conversation: conversation });
+  writeHistory(userId, history);
+  res.json({ success: true, conversation: scopedConversation });
 });
 
 app.delete(["/api/history/:id", "/api/v1/history/:id"], (req, res) => {
+  const userId = extractUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required (missing userId)" });
+  }
+
   const { id } = req.params;
-  let history = readHistory();
+  let history = readHistory(userId);
   const filtered = history.filter(c => c.id !== id);
-  writeHistory(filtered);
+  writeHistory(userId, filtered);
   res.json({ success: true });
 });
 
 app.delete(["/api/history", "/api/v1/history"], (req, res) => {
-  writeHistory([]);
+  const userId = extractUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required (missing userId)" });
+  }
+
+  writeHistory(userId, []);
   res.json({ success: true });
 });
 
@@ -1719,9 +1803,10 @@ app.post(["/api/transcribe", "/api/v1/transcribe"], upload.any(), async (req, re
     return res.status(400).json({ error: "Audio data or file is required" });
   }
 
-  const groqKey = (process.env.GROQ_API_KEY || "").trim();
-
   // Primary: Groq Whisper API (whisper-large-v3-turbo)
+  const userId = extractUserId(req);
+  const userSettings = readSettings(userId);
+  const groqKey = resolveApiKey("groq", userSettings).trim();
   if (groqKey && !isPlaceholderKey(groqKey)) {
     try {
       const formData = new FormData();
@@ -1757,11 +1842,10 @@ app.post(["/api/transcribe", "/api/v1/transcribe"], upload.any(), async (req, re
 
   // Fallback: Gemini audio transcription
   try {
-    const settings = readSettings();
-    const apiKey = resolveApiKey("gemini", settings);
-    if (apiKey && !isPlaceholderKey(apiKey)) {
+    const geminiKey = resolveApiKey("gemini", userSettings);
+    if (geminiKey && !isPlaceholderKey(geminiKey)) {
       const { GoogleGenerativeAI } = require("@google/generative-ai");
-      const genAI = new GoogleGenerativeAI(apiKey);
+      const genAI = new GoogleGenerativeAI(geminiKey);
       const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
       const langHint = language === "ta-IN" ? "Tamil" : "English";
 

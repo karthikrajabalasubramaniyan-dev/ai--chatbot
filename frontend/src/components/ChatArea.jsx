@@ -20,6 +20,7 @@ const STUDY_QUICK_CHIPS = [
 ];
 
 export default function ChatArea({
+  userId,
   conversation,
   onSendMessage,
   onStudyAgent,
@@ -164,9 +165,13 @@ export default function ChatArea({
           const formData = new FormData();
           formData.append("file", audioBlob, "recording.webm");
           formData.append("language", voiceLanguage);
+          if (userId) {
+            formData.append("userId", userId);
+          }
 
           const response = await fetch(`${API_BASE}/api/transcribe`, {
             method: "POST",
+            headers: userId ? { "X-User-Id": userId } : undefined,
             body: formData
           });
 
