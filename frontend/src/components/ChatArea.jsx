@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
   Send, Menu, Sparkles, Code, MessageSquare,
-  Mic, MicOff, VolumeX, Globe, Settings, Paperclip, FileText, X, Bot,
+  Mic, MicOff, VolumeX, Globe, Paperclip, FileText, X, Bot,
   GraduationCap, BookOpen, Layers, Zap
 } from "lucide-react";
 import MessageItem from "./MessageItem";
@@ -29,7 +29,6 @@ export default function ChatArea({
   isSidebarOpen,
   activeModel,
   onChangeModel,
-  onOpenSettings,
   activeWorkspace = "general",
   onSelectWorkspace,
   externalPrompt,
@@ -437,16 +436,6 @@ export default function ChatArea({
           >
             <GraduationCap size={15} />
             <span>Study Agent</span>
-          </button>
-        </div>
-
-        <div className="header-right">
-          <button
-            className="settings-trigger-btn"
-            onClick={onOpenSettings}
-            title="AI Model Settings"
-          >
-            <Settings size={18} />
           </button>
         </div>
       </header>
@@ -988,32 +977,6 @@ export default function ChatArea({
         .model-dropdown-select:focus {
           border-color: var(--primary);
         }
-
-        .settings-trigger-btn {
-          width: 36px;
-          height: 36px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          border-radius: 10px;
-          color: var(--text-muted);
-          background-color: rgba(255, 255, 255, 0.03);
-          border: 1px solid var(--border-color);
-          transition: all 0.2s;
-          flex-shrink: 0;
-        }
-        body.light-mode .settings-trigger-btn {
-          background-color: rgba(0, 0, 0, 0.02);
-        }
-        .settings-trigger-btn:hover {
-          color: var(--text-main);
-          background-color: rgba(255, 255, 255, 0.06);
-          border-color: var(--border-color-active);
-          transform: rotate(25deg);
-        }
-        body.light-mode .settings-trigger-btn:hover {
-          background-color: rgba(0, 0, 0, 0.04);
-        }
         
         .menu-btn {
           width: 36px;
@@ -1333,10 +1296,6 @@ export default function ChatArea({
             padding: 4px 6px;
             font-size: 0.72rem;
             max-width: 90px;
-          }
-          .settings-trigger-btn {
-            width: 32px;
-            height: 32px;
           }
           .menu-btn {
             width: 32px;

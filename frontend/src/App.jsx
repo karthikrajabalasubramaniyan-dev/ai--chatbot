@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
-import SettingsModal from "./components/SettingsModal";
 import { stopAudio } from "./utils/audioService";
 
 import Login from "./components/Login";
@@ -35,19 +34,13 @@ const BACKEND_URL = `${API_BASE}/api/v1/chat`;
 const GROQ_CHAT_URL = `${API_BASE}/api/groq-chat`;
 const STUDY_AGENT_URL = `${API_BASE}/api/study-agent`;
 const HISTORY_URL = `${API_BASE}/api/v1/history`;
-const SETTINGS_URL = `${API_BASE}/api/v1/settings`;
-
-const DEFAULT_SETTINGS = {
-  defaultModel: "gemini",
-  apiKeys: { gemini: "", groq: "", openai: "", claude: "" }
-};
 
 function getUserStorageKeys(uid) {
   return {
     conversations: `vexa_conversations_${uid}`,
     currentId: `vexa_current_id_${uid}`,
     pinned: `vexa_pinned_${uid}`,
-    settings: `vexa_settings_${uid}`,
+    model: `vexa_model_${uid}`,
     theme: `vexa_theme_${uid}`
   };
 }
@@ -81,12 +74,10 @@ export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
 
-  // AI Model States (Default to Gemini)
-  const [selectedModel, setSelectedModel] = useState("gemini");
+  // AI Model States (Default to Groq 70B)
+  const [selectedModel, setSelectedModel] = useState("groq");
   const [activeWorkspace, setActiveWorkspace] = useState("general");
   const [externalPrompt, setExternalPrompt] = useState(null);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
 
   const activeUidRef = useRef(null);
   const hydratedUidRef = useRef(null);
@@ -97,12 +88,10 @@ export default function App() {
     setConversations([]);
     setPinnedIds([]);
     setCurrentConversationId(null);
-    setSelectedModel("gemini");
+    setSelectedModel("groq");
     setActiveWorkspace("general");
     setExternalPrompt(null);
-    setIsSettingsOpen(false);
     setIsLoading(false);
-    setSettings(DEFAULT_SETTINGS);
   };
 
   const handleLogout = async () => {
@@ -148,42 +137,6 @@ export default function App() {
       ? (auth.currentUser || user).uid
       : null;
 
-  // Fetch private Settings scoped strictly to verifiedUid
-  const fetchSettingsForUser = async (uid) => {
-    if (!uid) return;
-    try {
-      const response = await fetch(
-        `${SETTINGS_URL}?userId=${encodeURIComponent(uid)}`,
-        {
-          headers: getAuthHeaders(uid)
-        }
-      );
-      if (!response.ok) return;
-      const data = await response.json();
-      if (activeUidRef.current !== uid) return;
-
-      const scopedSettings = {
-        defaultModel: data.defaultModel || "gemini",
-        apiKeys: {
-          gemini: data.apiKeys?.gemini || "",
-          groq: data.apiKeys?.groq || "",
-          openai: data.apiKeys?.openai || "",
-          claude: data.apiKeys?.claude || ""
-        }
-      };
-      setSettings(scopedSettings);
-      if (scopedSettings.defaultModel) {
-        setSelectedModel(scopedSettings.defaultModel);
-      }
-      localStorage.setItem(
-        getUserStorageKeys(uid).settings,
-        JSON.stringify(scopedSettings)
-      );
-    } catch (err) {
-      console.warn("Could not load user settings from backend.", err);
-    }
-  };
-
   // Load strictly isolated per-user data whenever verifiedUid changes
   useEffect(() => {
     if (!verifiedUid) {
@@ -205,15 +158,9 @@ export default function App() {
     const normalizedPinned = Array.isArray(savedPinned) ? savedPinned : [];
     setPinnedIds(normalizedPinned);
 
-    const savedSettings = readScopedJson(keys.settings, null);
-    if (savedSettings && typeof savedSettings === "object") {
-      setSettings({
-        defaultModel: savedSettings.defaultModel || "gemini",
-        apiKeys: { ...DEFAULT_SETTINGS.apiKeys, ...(savedSettings.apiKeys || {}) }
-      });
-      if (savedSettings.defaultModel) {
-        setSelectedModel(savedSettings.defaultModel);
-      }
+    const savedModel = localStorage.getItem(keys.model);
+    if (savedModel) {
+      setSelectedModel(savedModel);
     }
 
     const savedConvs = readScopedJson(keys.conversations, []);
@@ -237,11 +184,8 @@ export default function App() {
 
     hydratedUidRef.current = verifiedUid;
 
-    // 2. Fetch authoritative per-user history & settings from backend and Firestore
+    // 2. Fetch authoritative per-user history from backend and Firestore
     const loadRemoteUserData = async () => {
-      await fetchSettingsForUser(verifiedUid);
-      if (cancelled || activeUidRef.current !== verifiedUid) return;
-
       let loadedHistory = null;
 
       try {
@@ -339,21 +283,11 @@ export default function App() {
     }
   }, [theme, verifiedUid]);
 
-  const handleSaveSettings = async (newSettings) => {
-    if (!verifiedUid) throw new Error("User authentication required");
-    try {
-      const response = await fetch(SETTINGS_URL, {
-        method: "POST",
-        headers: getAuthHeaders(verifiedUid),
-        body: JSON.stringify({ ...newSettings, userId: verifiedUid })
-      });
-      if (!response.ok) throw new Error("Failed to save settings");
-      await fetchSettingsForUser(verifiedUid);
-    } catch (err) {
-      console.error("Save settings error:", err);
-      throw err;
-    }
-  };
+  // Persist selected model per user uid
+  useEffect(() => {
+    if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
+    localStorage.setItem(getUserStorageKeys(verifiedUid).model, selectedModel);
+  }, [selectedModel, verifiedUid]);
 
   // Per-user Firestore & Backend persistence helpers
   const saveConversationToFirestore = async (uid, conversation) => {
@@ -944,21 +878,11 @@ export default function App() {
         isSidebarOpen={isSidebarOpen}
         activeModel={selectedModel}
         onChangeModel={setSelectedModel}
-        onOpenSettings={() => setIsSettingsOpen(true)}
         onStudyAgent={handleStudyAgent}
         activeWorkspace={activeWorkspace}
         onSelectWorkspace={setActiveWorkspace}
         externalPrompt={externalPrompt}
         onClearExternalPrompt={() => setExternalPrompt(null)}
-      />
-
-      {/* Glassmorphic Settings Modal */}
-      <SettingsModal
-        key={`settings-${activeUser.uid}`}
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        settings={settings}
-        onSave={handleSaveSettings}
       />
     </div>
   );
