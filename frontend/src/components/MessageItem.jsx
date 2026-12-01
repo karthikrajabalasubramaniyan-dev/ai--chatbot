@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Copy, Check, Volume2, VolumeX, Globe } from "lucide-react";
-import { playNeuralTTS, stopAudio, subscribeAudioState } from "../utils/audioService";
+import { playNeuralTTS, stopAudio, subscribeAudioState, getPreferredVoiceLang } from "../utils/audioService";
 
 // Preprocess markdown to ensure table blocks have proper newline boundaries, matching columns and blank lines
 function preprocessMarkdown(content) {
@@ -153,7 +153,7 @@ export default function MessageItem({ message }) {
     }
 
     const hasTamil = /[\u0B80-\u0BFF]/.test(message.content);
-    const lang = hasTamil ? "ta-IN" : "en-IN";
+    const lang = hasTamil ? "ta-IN" : getPreferredVoiceLang();
     playNeuralTTS(message.content, lang, message.id);
   };
 

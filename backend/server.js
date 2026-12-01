@@ -307,9 +307,129 @@ function getMockResponse(userMessage, model) {
 }
 
 // -------------------------------------------------------------
+// PER-USER PERSONALIZATION STORAGE (backend/data/users/<userId>/personalization.json)
+// -------------------------------------------------------------
+function getPersonalizationFilePath(userId) {
+  if (!userId) return null;
+  return path.join(USERS_DATA_DIR, userId, "personalization.json");
+}
+
+function readPersonalization(userId = "") {
+  try {
+    const filePath = getPersonalizationFilePath(userId);
+    if (!filePath || !fs.existsSync(filePath)) {
+      return {
+        aboutYou: "",
+        responseStyle: "",
+        activeGemId: "",
+        customGems: [],
+        preferredLanguage: "auto"
+      };
+    }
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw || "{}");
+    return {
+      aboutYou: typeof parsed.aboutYou === "string" ? parsed.aboutYou : "",
+      responseStyle: typeof parsed.responseStyle === "string" ? parsed.responseStyle : "",
+      activeGemId: typeof parsed.activeGemId === "string" ? parsed.activeGemId : "",
+      customGems: Array.isArray(parsed.customGems) ? parsed.customGems : [],
+      preferredLanguage: typeof parsed.preferredLanguage === "string" ? parsed.preferredLanguage : "auto"
+    };
+  } catch (err) {
+    console.error("Error reading personalization file:", err);
+    return {
+      aboutYou: "",
+      responseStyle: "",
+      activeGemId: "",
+      customGems: [],
+      preferredLanguage: "auto"
+    };
+  }
+}
+
+function writePersonalization(userId, data) {
+  try {
+    const filePath = getPersonalizationFilePath(userId);
+    if (!filePath) return false;
+    ensureDirForFile(filePath);
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
+    return true;
+  } catch (err) {
+    console.error("Error writing personalization file:", err);
+    return false;
+  }
+}
+
+app.get(["/api/personalization", "/api/v1/personalization"], (req, res) => {
+  const userId = extractUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required (missing userId)" });
+  }
+  const data = readPersonalization(userId);
+  res.json({ userId, ...data });
+});
+
+app.post(["/api/personalization", "/api/v1/personalization"], (req, res) => {
+  const userId = extractUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required (missing userId)" });
+  }
+  const current = readPersonalization(userId);
+  const updated = {
+    aboutYou: req.body?.aboutYou !== undefined ? String(req.body.aboutYou).slice(0, 8000) : current.aboutYou,
+    responseStyle: req.body?.responseStyle !== undefined ? String(req.body.responseStyle).slice(0, 4000) : current.responseStyle,
+    activeGemId: req.body?.activeGemId !== undefined ? String(req.body.activeGemId) : current.activeGemId,
+    customGems: Array.isArray(req.body?.customGems) ? req.body.customGems : current.customGems,
+    preferredLanguage: req.body?.preferredLanguage !== undefined ? String(req.body.preferredLanguage) : current.preferredLanguage,
+    updatedAt: new Date().toISOString()
+  };
+  writePersonalization(userId, updated);
+  res.json({ success: true, userId, personalization: updated });
+});
+
+// -------------------------------------------------------------
 // SHARED HELPER: build the 25-year knowledge system prompt
 // -------------------------------------------------------------
-function buildKnowledgeSystemPrompt(role = "VEXA, an advanced AI intelligence assistant created and built by Karthik Raja") {
+function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, preferredLanguage } = {}) {
+  const sections = [];
+
+  if (preferredLanguage) {
+    const langLower = String(preferredLanguage).toLowerCase();
+    if (langLower === "english") {
+      sections.push("PREFERRED RESPONSE LANGUAGE:\n- Respond exclusively in clear, fluent English unless the user explicitly asks for translation.");
+    } else if (langLower === "tamil") {
+      sections.push("PREFERRED RESPONSE LANGUAGE:\n- Respond primarily in clear, natural Tamil (தமிழ்) while keeping code syntax and technical keywords accurate.");
+    } else if (langLower === "auto" || langLower === "tanglish") {
+      sections.push("PREFERRED RESPONSE LANGUAGE:\n- Adapt seamlessly between English and conversational Tanglish based on the user's message.");
+    }
+  }
+
+  if (customInstructions) {
+    if (typeof customInstructions === "string" && customInstructions.trim()) {
+      sections.push(`USER CUSTOM INSTRUCTIONS:\n${customInstructions.trim()}`);
+    } else if (typeof customInstructions === "object") {
+      const about = (customInstructions.aboutYou || "").trim();
+      const style = (customInstructions.responseStyle || "").trim();
+      if (about || style) {
+        let block = "USER PERSONALIZATION & MEMORY (Private to this user):";
+        if (about) block += `\n- About the user & context: ${about}`;
+        if (style) block += `\n- Preferred response style: ${style}`;
+        sections.push(block);
+      }
+    }
+  }
+
+  if (gemSystemPrompt && typeof gemSystemPrompt === "string" && gemSystemPrompt.trim()) {
+    sections.push(`ACTIVE VEXA GEM PERSONA INSTRUCTIONS:\n${gemSystemPrompt.trim()}`);
+  }
+
+  return sections.length > 0 ? `\n\n${sections.join("\n\n")}` : "";
+}
+
+function buildKnowledgeSystemPrompt(
+  role = "VEXA, an advanced AI intelligence assistant created and built by Karthik Raja",
+  personalization = {}
+) {
   const now = new Date();
   const currentDateFull = now.toLocaleDateString("en-IN", { dateStyle: "full" });
   const currentDateTime = now.toLocaleString("en-IN", {
@@ -317,6 +437,8 @@ function buildKnowledgeSystemPrompt(role = "VEXA, an advanced AI intelligence as
     weekday: "long", year: "numeric", month: "long", day: "numeric",
     hour: "2-digit", minute: "2-digit"
   });
+
+  const personalizationSuffix = buildPersonalizationSuffix(personalization);
 
   return `You are ${role}.
 
@@ -337,7 +459,7 @@ If asked about the current date, year, or time, state today's exact date: ${curr
 LANGUAGE, DIALECT & TONE:
 - If the user writes or asks questions in Tanglish (Tamil written in English/Latin script, e.g. "Idhu yaar?", "Enna padam idhu?", "Thor 3 la ivar role enna?"), reply in natural, friendly, conversational Tanglish and English matching the user's dialect!
 - Do NOT reply in formal, robotic, or pure Tamil script (தமிழ் எழுத்துக்கள்) unless the user explicitly writes in pure Tamil script.
-- For image analysis, clearly describe characters, actors, movie scenes, posters, objects, and text in the image. If asked in Tanglish, explain the visual details naturally in Tanglish.`;
+- For image analysis, clearly describe characters, actors, movie scenes, posters, objects, and text in the image. If asked in Tanglish, explain the visual details naturally in Tanglish.${personalizationSuffix}`;
 }
 
 // -------------------------------------------------------------
@@ -402,7 +524,7 @@ async function fetchLiveSearchContext(query) {
 // AI PROVIDER GENERATION FUNCTIONS
 // -------------------------------------------------------------
 
-async function generateGroqResponse(apiKey, { message, history, liveSearch = true, attachment }) {
+async function generateGroqResponse(apiKey, { message, history, liveSearch = true, attachment, customInstructions, gemSystemPrompt, preferredLanguage }) {
   const Groq = require("groq-sdk");
   const groq = new Groq({ apiKey });
 
@@ -415,7 +537,10 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
   const messages = [
     {
       role: "system",
-      content: buildKnowledgeSystemPrompt("VEXA, an advanced AI intelligence assistant created and built by Karthik Raja")
+      content: buildKnowledgeSystemPrompt(
+        "VEXA, an advanced AI intelligence assistant created and built by Karthik Raja",
+        { customInstructions, gemSystemPrompt, preferredLanguage }
+      )
     }
   ];
 
@@ -472,7 +597,7 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
   return completion?.choices?.[0]?.message?.content || "";
 }
 
-async function generateGeminiResponse(apiKey, { message, history, attachment, useGrounding = true }) {
+async function generateGeminiResponse(apiKey, { message, history, attachment, useGrounding = true, customInstructions, gemSystemPrompt, preferredLanguage }) {
   const { GoogleGenerativeAI } = require("@google/generative-ai");
   const genAI = new GoogleGenerativeAI(apiKey);
 
@@ -488,7 +613,10 @@ async function generateGeminiResponse(apiKey, { message, history, attachment, us
     });
   }
 
-  const systemPrompt = buildKnowledgeSystemPrompt("VEXA, an advanced AI intelligence assistant created and built by Karthik Raja");
+  const systemPrompt = buildKnowledgeSystemPrompt(
+    "VEXA, an advanced AI intelligence assistant created and built by Karthik Raja",
+    { customInstructions, gemSystemPrompt, preferredLanguage }
+  );
 
   // Models that support googleSearch grounding (Gemini 1.5+)
   const groundingModels = [
@@ -559,8 +687,11 @@ async function generateGeminiResponse(apiKey, { message, history, attachment, us
   return responseText || "";
 }
 
-async function generateOpenAiResponse(apiKey, { message, history, attachment }) {
-  const systemPrompt = "You are VEXA, an advanced AI assistant created and built by Karthik Raja. Answer clearly, concisely, and accurately.";
+async function generateOpenAiResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage }) {
+  const systemPrompt = buildKnowledgeSystemPrompt(
+    "VEXA, an advanced AI assistant created and built by Karthik Raja",
+    { customInstructions, gemSystemPrompt, preferredLanguage }
+  );
 
   const messages = [
     { role: "system", content: systemPrompt }
@@ -635,8 +766,11 @@ async function generateOpenAiResponse(apiKey, { message, history, attachment }) 
   return responseText || "";
 }
 
-async function generateClaudeResponse(apiKey, { message, history, attachment }) {
-  const systemPrompt = "You are VEXA, an advanced AI assistant created and built by Karthik Raja. Answer clearly, concisely, and accurately.";
+async function generateClaudeResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage }) {
+  const systemPrompt = buildKnowledgeSystemPrompt(
+    "VEXA, an advanced AI assistant created and built by Karthik Raja",
+    { customInstructions, gemSystemPrompt, preferredLanguage }
+  );
 
   const rawMessages = [];
   if (history && Array.isArray(history)) {
@@ -772,7 +906,19 @@ async function executeAiGeneration(modelName, apiKey, payload) {
 // CHAT API HANDLER (Supports /api/v1/chat and /api/chat)
 // -------------------------------------------------------------
 async function handleChatRequest(req, res) {
-  const { message, history, session_id, model, attachment, liveWeb = true, image, images } = req.body;
+  const {
+    message,
+    history,
+    session_id,
+    model,
+    attachment,
+    liveWeb = true,
+    image,
+    images,
+    customInstructions,
+    gemSystemPrompt,
+    preferredLanguage
+  } = req.body;
   const userId = extractUserId(req);
 
   if (!message && !attachment && !image && !(images && images.length)) {
@@ -794,6 +940,15 @@ async function handleChatRequest(req, res) {
   }
 
   const settings = readSettings(userId);
+  const savedPers = userId ? readPersonalization(userId) : {};
+  const effectiveCustomInstructions =
+    customInstructions !== undefined
+      ? customInstructions
+      : (savedPers.aboutYou || savedPers.responseStyle
+          ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
+          : null);
+  const effectivePreferredLanguage = preferredLanguage || savedPers.preferredLanguage || "auto";
+
   const activeModel = (model || settings.defaultModel || "groq").toLowerCase();
   trackUserRequestContext(userId, session_id, { model: activeModel, endpoint: "/api/v1/chat" });
 
@@ -807,7 +962,10 @@ async function handleChatRequest(req, res) {
     history,
     attachment: finalAttachment,
     useGrounding: liveWeb !== false,
-    liveSearch: liveWeb !== false
+    liveSearch: liveWeb !== false,
+    customInstructions: effectiveCustomInstructions,
+    gemSystemPrompt: gemSystemPrompt || "",
+    preferredLanguage: effectivePreferredLanguage
   };
 
   // Determine priority order of models to attempt (requested model first, then any other configured live models)
@@ -873,7 +1031,19 @@ app.post(["/api/v1/chat", "/api/chat"], handleChatRequest);
 // Ultra-fast OpenAI-compatible endpoint with multi-model cascade & Gemini fallback
 // -------------------------------------------------------------
 async function handleGroqChatRequest(req, res) {
-  const { message, history, session_id, liveWeb = true, image, images, attachment, model: requestedModel } = req.body;
+  const {
+    message,
+    history,
+    session_id,
+    liveWeb = true,
+    image,
+    images,
+    attachment,
+    model: requestedModel,
+    customInstructions,
+    gemSystemPrompt,
+    preferredLanguage
+  } = req.body;
   const userId = extractUserId(req);
 
   if (!message && !image && !(images && images.length) && !attachment) {
@@ -881,6 +1051,16 @@ async function handleGroqChatRequest(req, res) {
   }
 
   trackUserRequestContext(userId, session_id, { model: requestedModel || "groq", endpoint: "/api/groq-chat" });
+
+  const savedPers = userId ? readPersonalization(userId) : {};
+  const effectiveCustomInstructions =
+    customInstructions !== undefined
+      ? customInstructions
+      : (savedPers.aboutYou || savedPers.responseStyle
+          ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
+          : null);
+  const effectivePreferredLanguage = preferredLanguage || savedPers.preferredLanguage || "auto";
+  const effectiveGemPrompt = gemSystemPrompt || "";
 
   // Extract attached image if present (via image, images, or attachment)
   const rawImage = image || (Array.isArray(images) && images[0]) || (attachment && attachment.data ? `data:${attachment.mimeType || 'image/jpeg'};base64,${attachment.data}` : null);
@@ -924,7 +1104,10 @@ async function handleGroqChatRequest(req, res) {
           message: effectiveMessage,
           history,
           attachment: geminiAttachment,
-          useGrounding: liveWeb !== false
+          useGrounding: liveWeb !== false,
+          customInstructions: effectiveCustomInstructions,
+          gemSystemPrompt: effectiveGemPrompt,
+          preferredLanguage: effectivePreferredLanguage
         });
         if (geminiReply) {
           return res.json({
@@ -960,7 +1143,14 @@ async function handleGroqChatRequest(req, res) {
   const messages = [
     {
       role: "system",
-      content: buildKnowledgeSystemPrompt("VEXA, an advanced AI intelligence assistant powered by Groq and created by Karthik Raja")
+      content: buildKnowledgeSystemPrompt(
+        "VEXA, an advanced AI intelligence assistant powered by Groq and created by Karthik Raja",
+        {
+          customInstructions: effectiveCustomInstructions,
+          gemSystemPrompt: effectiveGemPrompt,
+          preferredLanguage: effectivePreferredLanguage
+        }
+      )
     }
   ];
 
@@ -1085,7 +1275,10 @@ async function handleGroqChatRequest(req, res) {
         message: effectiveMessage,
         history,
         attachment: geminiAttachment,
-        useGrounding: liveWeb !== false
+        useGrounding: liveWeb !== false,
+        customInstructions: effectiveCustomInstructions,
+        gemSystemPrompt: effectiveGemPrompt,
+        preferredLanguage: effectivePreferredLanguage
       });
       if (geminiReply) {
         return res.json({
@@ -1509,8 +1702,23 @@ async function handleStudyAgentRequest(req, res) {
     const userId = extractUserId(req);
     trackUserRequestContext(userId, "study-agent", { model: model || "gemini", endpoint: "/api/study-agent" });
 
+    const savedPers = userId ? readPersonalization(userId) : {};
+    const effectiveCustomInstructions =
+      req.body?.customInstructions !== undefined
+        ? req.body.customInstructions
+        : (savedPers.aboutYou || savedPers.responseStyle
+            ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
+            : null);
+    const effectivePreferredLanguage = req.body?.preferredLanguage || savedPers.preferredLanguage || "auto";
+    const effectiveGemPrompt = req.body?.gemSystemPrompt || "";
+
     const safeTopic = inputTopic || "Uploaded Anna University CSE Syllabus & Lecture Notes";
-    const promptMessage = buildStudyAgentPrompt(mode, safeTopic, extractedNotes);
+    const personalizationSuffix = buildPersonalizationSuffix({
+      customInstructions: effectiveCustomInstructions,
+      gemSystemPrompt: effectiveGemPrompt,
+      preferredLanguage: effectivePreferredLanguage
+    });
+    const promptMessage = `${buildStudyAgentPrompt(mode, safeTopic, extractedNotes)}${personalizationSuffix}`;
 
     const settings = readSettings(userId);
     const activeModel = (model || "gemini").toLowerCase();
@@ -1537,7 +1745,10 @@ async function handleStudyAgentRequest(req, res) {
       const aiPayload = {
         userId,
         message: promptMessage,
-        history: []
+        history: [],
+        customInstructions: effectiveCustomInstructions,
+        gemSystemPrompt: effectiveGemPrompt,
+        preferredLanguage: effectivePreferredLanguage
       };
 
       for (const candidate of modelsToAttempt) {

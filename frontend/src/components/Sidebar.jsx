@@ -1,8 +1,9 @@
-import React, { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
   Plus, MessageSquare, Trash2, Edit2, Check, X, Moon, Sun,
   PanelLeftClose, Search, Pin, PinOff, Sparkles, GraduationCap,
-  Code2, Compass, Bookmark, ChevronRight, LogOut, Lightbulb
+  Code2, Bookmark, ChevronRight, LogOut, Lightbulb, Gem,
+  Activity, Sliders, ChevronUp
 } from "lucide-react";
 
 const WORKSPACES = [
@@ -90,12 +91,33 @@ export default function Sidebar({
   user,
   activeWorkspace = "general",
   onSelectWorkspace,
-  onSelectPromptTemplate
+  onSelectPromptTemplate,
+  onOpenSettings
 }) {
   const [editingId, setEditingId] = useState(null);
   const [editTitle, setEditTitle] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [showPromptVault, setShowPromptVault] = useState(false);
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const accountMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!showAccountMenu) return;
+    const handleOutside = (e) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target)) {
+        setShowAccountMenu(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === "Escape") setShowAccountMenu(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [showAccountMenu]);
 
   const filteredConversations = conversations.filter((conv) => {
     const query = searchQuery.toLowerCase().trim();
@@ -390,8 +412,74 @@ export default function Sidebar({
           </div>
         </div>
 
-        {/* Footer Actions & Branded User Profile */}
-        <div className="sidebar-footer">
+        {/* Footer Actions & Gemini-Style Quick Menu Profile Pill */}
+        <div className="sidebar-footer" ref={accountMenuRef}>
+          {showAccountMenu && (
+            <div className="account-quick-popover animate-fade-in" role="menu" aria-label="Account and Settings menu">
+              <button
+                type="button"
+                className="quick-menu-item"
+                onClick={() => {
+                  setShowAccountMenu(false);
+                  onOpenSettings?.("personalization");
+                }}
+              >
+                <Gem size={15} className="quick-menu-icon emerald" />
+                <span>VEXA Gems</span>
+              </button>
+
+              <button
+                type="button"
+                className="quick-menu-item"
+                onClick={() => {
+                  setShowAccountMenu(false);
+                  onOpenSettings?.("personalization");
+                }}
+              >
+                <Sparkles size={15} className="quick-menu-icon cyan" />
+                <span>Personalization</span>
+              </button>
+
+              <button
+                type="button"
+                className="quick-menu-item"
+                onClick={() => {
+                  setShowAccountMenu(false);
+                  onOpenSettings?.("data");
+                }}
+              >
+                <Activity size={15} className="quick-menu-icon amber" />
+                <span>Activity &amp; Usage</span>
+              </button>
+
+              <button
+                type="button"
+                className="quick-menu-item"
+                onClick={() => {
+                  setShowAccountMenu(false);
+                  onOpenSettings?.("general");
+                }}
+              >
+                <Sliders size={15} className="quick-menu-icon" />
+                <span>Settings</span>
+              </button>
+
+              <div className="quick-menu-divider" />
+
+              <button
+                type="button"
+                className="quick-menu-item logout"
+                onClick={() => {
+                  setShowAccountMenu(false);
+                  onLogout?.();
+                }}
+              >
+                <LogOut size={15} className="quick-menu-icon" />
+                <span>Log out</span>
+              </button>
+            </div>
+          )}
+
           <div className="footer-quick-actions">
             {conversations.length > 0 && (
               <button className="footer-icon-btn clear-all-btn" onClick={onClearAll} title="Clear all chats">
@@ -399,25 +487,30 @@ export default function Sidebar({
               </button>
             )}
 
-            <button className="footer-icon-btn theme-toggle-btn" onClick={onToggleTheme} title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}>
-              {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
-
-            <button className="footer-icon-btn logout-btn" onClick={onLogout} title="Sign Out">
-              <LogOut size={15} />
+            <button className="footer-icon-btn theme-toggle-btn" onClick={onToggleTheme} title={theme === "light" ? "Switch to Obsidian Dark" : "Quick Theme Toggle"}>
+              {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
             </button>
           </div>
 
-          {/* Branded User Profile Card */}
-          <div className="user-profile-card">
+          {/* Clickable User Profile Pill */}
+          <button
+            type="button"
+            className={`user-profile-card clickable ${showAccountMenu ? "menu-open" : ""}`}
+            onClick={() => setShowAccountMenu((prev) => !prev)}
+            aria-expanded={showAccountMenu}
+            aria-haspopup="menu"
+          >
             <div className="profile-avatar">{userInitial}</div>
             <div className="profile-details">
               <div className="profile-name-row">
-                <span className="profile-name" title={displayName}>{displayName}</span>
+                <span className="profile-name" title={displayEmail}>{displayName}</span>
               </div>
-              <span className="profile-badge-vexa">VEXA v2.0 • Multi-Model</span>
+              <span className="profile-badge-vexa" title={displayEmail}>
+                {user?.email || "VEXA v2.0 • Multi-Model"}
+              </span>
             </div>
-          </div>
+            <ChevronUp size={15} className={`profile-chevron ${showAccountMenu ? "rotated" : ""}`} />
+          </button>
         </div>
       </aside>
     </>

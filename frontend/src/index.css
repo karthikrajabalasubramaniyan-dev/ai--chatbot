@@ -36,6 +36,28 @@
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 }
 
+body.theme-oled-black {
+  --bg-app: #000000;
+  --bg-sidebar: #050507;
+  --bg-surface: #0a0a0d;
+  --bg-surface-hover: #141418;
+  --border-color: #1f1f24;
+  --user-bubble: #141418;
+  --user-bubble-border: #26262e;
+  --ai-bubble: #0a0a0d;
+}
+
+body.theme-slate-dark {
+  --bg-app: #0f172a;
+  --bg-sidebar: #111c33;
+  --bg-surface: #162038;
+  --bg-surface-hover: #1e293b;
+  --border-color: #293548;
+  --user-bubble: #1e293b;
+  --user-bubble-border: #334155;
+  --ai-bubble: #162038;
+}
+
 body.light-mode {
   --bg-app: #f8fafc;
   --bg-sidebar: #ffffff;
@@ -2164,5 +2186,854 @@ body.light-mode .markdown-content tbody tr:hover td {
 
   .vexa-auth-title {
     font-size: 1.65rem;
+  }
+}
+
+/* ==========================================================================
+   GEMINI-STYLE SIDEBAR ACCOUNT QUICK POPOVER
+   ========================================================================== */
+.sidebar-footer {
+  position: relative;
+}
+
+.user-profile-card.clickable {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  justify-content: space-between;
+}
+
+.user-profile-card.clickable .profile-details {
+  flex: 1;
+}
+
+.user-profile-card.clickable:hover,
+.user-profile-card.clickable.menu-open {
+  border-color: #10b981;
+  background: #18181d;
+}
+
+.profile-chevron {
+  color: #71717a;
+  flex-shrink: 0;
+  transition: transform 0.2s ease, color 0.15s ease;
+}
+
+.profile-chevron.rotated {
+  transform: rotate(180deg);
+  color: #10b981;
+}
+
+.account-quick-popover {
+  position: absolute;
+  left: 0.85rem;
+  right: 0.85rem;
+  bottom: calc(100% - 4px);
+  background: #131316;
+  border: 1px solid #27272a;
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72), 0 0 24px rgba(16, 185, 129, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 120;
+}
+
+.quick-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: transparent;
+  border: none;
+  color: #e4e4e7;
+  font-family: var(--font-sans);
+  font-size: 0.83rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.quick-menu-item:hover {
+  background: #1c1c22;
+  color: #fafafa;
+}
+
+.quick-menu-item.logout:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
+
+.quick-menu-icon {
+  color: #a1a1aa;
+  flex-shrink: 0;
+}
+
+.quick-menu-icon.emerald { color: #10b981; }
+.quick-menu-icon.cyan { color: #06b6d4; }
+.quick-menu-icon.amber { color: #f59e0b; }
+
+.quick-menu-divider {
+  height: 1px;
+  background: #27272a;
+  margin: 4px 6px;
+}
+
+/* ==========================================================================
+   CHATGPT-STYLE TABBED VEXA SETTINGS MODAL
+   ========================================================================== */
+.vexa-settings-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 200;
+}
+
+.vexa-settings-modal {
+  width: 100%;
+  max-width: 740px;
+  height: min(600px, 88vh);
+  background: #131316;
+  border: 1px solid #27272a;
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 36px rgba(16, 185, 129, 0.08);
+  display: flex;
+  overflow: hidden;
+  color: #fafafa;
+}
+
+.vexa-settings-rail {
+  width: 210px;
+  flex-shrink: 0;
+  background: #0e0e11;
+  border-right: 1px solid #27272a;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 10px;
+}
+
+.vexa-settings-rail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 14px;
+}
+
+.vexa-settings-rail-title {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 700;
+  color: #fafafa;
+}
+
+.vexa-settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vexa-settings-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #a1a1aa;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.vexa-settings-nav-item:hover {
+  background: #18181c;
+  color: #fafafa;
+}
+
+.vexa-settings-nav-item.active {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.32);
+  color: #10b981;
+  font-weight: 600;
+}
+
+.vexa-settings-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: #131316;
+}
+
+.vexa-settings-content-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 22px;
+  border-bottom: 1px solid #27272a;
+}
+
+.vexa-settings-content-header h3 {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  font-weight: 600;
+  color: #fafafa;
+  margin: 0;
+}
+
+.vexa-settings-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid #27272a;
+  background: #18181b;
+  color: #a1a1aa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.vexa-settings-close:hover {
+  color: #fafafa;
+  border-color: #3f3f46;
+}
+
+.mobile-rail-close {
+  display: none;
+}
+
+.vexa-settings-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 22px;
+}
+
+.vexa-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vexa-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.vexa-setting-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.vexa-setting-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #fafafa;
+}
+
+.vexa-setting-desc {
+  font-size: 0.77rem;
+  color: #a1a1aa;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.vexa-setting-select {
+  min-width: 195px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #18181b;
+  border: 1px solid #2e2e34;
+  color: #fafafa;
+  font-family: var(--font-sans);
+  font-size: 0.83rem;
+  outline: none;
+  cursor: pointer;
+}
+
+.vexa-setting-select:focus {
+  border-color: #10b981;
+}
+
+.vexa-setting-divider {
+  height: 1px;
+  background: #27272a;
+  margin: 4px 0;
+}
+
+.vexa-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vexa-subhead {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #fafafa;
+  margin: 0 0 2px;
+}
+
+.vexa-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vexa-field-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #d4d4d8;
+}
+
+.vexa-textarea,
+.vexa-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #18181b;
+  border: 1px solid #2e2e34;
+  color: #fafafa;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  outline: none;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.vexa-textarea:focus,
+.vexa-input:focus {
+  border-color: #10b981;
+}
+
+.vexa-import-box {
+  padding: 12px;
+  border-radius: 12px;
+  background: #0e0e11;
+  border: 1px solid #27272a;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vexa-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.vexa-emerald-btn {
+  padding: 8px 14px;
+  border-radius: 9px;
+  border: none;
+  background: #10b981;
+  color: #09090b;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.vexa-emerald-btn:hover {
+  background: #059669;
+}
+
+.vexa-outline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: #18181b;
+  border: 1px solid #2e2e34;
+  color: #fafafa;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.vexa-outline-btn:hover {
+  border-color: #10b981;
+  color: #10b981;
+}
+
+.vexa-ghost-small {
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid #27272a;
+  color: #a1a1aa;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.vexa-ghost-small:hover {
+  color: #fafafa;
+}
+
+.vexa-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 9px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+
+.vexa-danger-btn:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.24);
+}
+
+.vexa-danger-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vexa-saved-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78rem;
+  color: #10b981;
+  font-weight: 600;
+}
+
+/* Gems List */
+.vexa-gems-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vexa-gem-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: #18181b;
+  border: 1px solid #27272a;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.vexa-gem-card:hover {
+  border-color: #3f3f46;
+}
+
+.vexa-gem-card.active {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.vexa-gem-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vexa-gem-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: #202026;
+  color: #a1a1aa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.vexa-gem-icon.active {
+  background: rgba(16, 185, 129, 0.18);
+  color: #10b981;
+}
+
+.vexa-gem-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.vexa-gem-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vexa-gem-name {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #fafafa;
+}
+
+.vexa-active-tag {
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  padding: 1px 7px;
+  border-radius: 9999px;
+}
+
+.vexa-gem-desc {
+  font-size: 0.74rem;
+  color: #a1a1aa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vexa-gem-delete {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: #71717a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.vexa-gem-delete:hover {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+/* Toggle Switch */
+.vexa-toggle-switch {
+  width: 44px;
+  height: 24px;
+  border-radius: 9999px;
+  background: #27272a;
+  border: 1px solid #3f3f46;
+  padding: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+  flex-shrink: 0;
+}
+
+.vexa-toggle-switch.on {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.vexa-toggle-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fafafa;
+  transition: transform 0.2s ease;
+}
+
+.vexa-toggle-switch.on .vexa-toggle-thumb {
+  transform: translateX(20px);
+  background: #09090b;
+}
+
+/* Daily Usage & Shared Links */
+.vexa-usage-card {
+  padding: 14px;
+  border-radius: 12px;
+  background: #18181b;
+  border: 1px solid #27272a;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vexa-usage-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vexa-usage-count {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: #10b981;
+  font-weight: 600;
+}
+
+.vexa-usage-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 9999px;
+  background: #27272a;
+  overflow: hidden;
+}
+
+.vexa-usage-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #10b981, #06b6d4);
+  transition: width 0.25s ease;
+}
+
+.vexa-empty-box {
+  padding: 14px;
+  border-radius: 10px;
+  background: #18181b;
+  border: 1px dashed #2e2e34;
+  color: #71717a;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.vexa-links-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vexa-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #18181b;
+  border: 1px solid #27272a;
+}
+
+.vexa-link-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.vexa-link-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #fafafa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vexa-link-sub {
+  font-size: 0.71rem;
+  color: #71717a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vexa-link-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vexa-icon-action {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid #2e2e34;
+  background: #131316;
+  color: #a1a1aa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.vexa-icon-action:hover {
+  color: #10b981;
+  border-color: #10b981;
+}
+
+.vexa-revoke-btn {
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #fca5a5;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Account Card */
+.vexa-account-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #18181b;
+  border: 1px solid #27272a;
+}
+
+.vexa-account-avatar {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
+  color: #09090b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.15rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.vexa-account-details {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.vexa-account-name {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: #fafafa;
+}
+
+.vexa-account-email {
+  font-size: 0.8rem;
+  color: #a1a1aa;
+  word-break: break-all;
+}
+
+.vexa-account-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.vexa-verified-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  color: #10b981;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.vexa-uid-badge {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: #a1a1aa;
+  background: #131316;
+  border: 1px solid #27272a;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.vexa-mono-text {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+@media (max-width: 640px) {
+  .vexa-settings-modal {
+    flex-direction: column;
+    height: min(680px, 92vh);
+  }
+
+  .vexa-settings-rail {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid #27272a;
+    padding: 12px 12px 10px;
+  }
+
+  .vexa-settings-rail-header {
+    padding: 0 4px 10px;
+  }
+
+  .mobile-rail-close {
+    display: flex;
+  }
+
+  .desktop-rail-close {
+    display: none;
+  }
+
+  .vexa-settings-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .vexa-settings-nav-item {
+    width: auto;
+    white-space: nowrap;
+    padding: 7px 11px;
+    font-size: 0.78rem;
+  }
+
+  .vexa-settings-content-header {
+    display: none;
+  }
+
+  .vexa-settings-scroll {
+    padding: 16px;
+  }
+
+  .vexa-setting-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .vexa-setting-select {
+    width: 100%;
   }
 }

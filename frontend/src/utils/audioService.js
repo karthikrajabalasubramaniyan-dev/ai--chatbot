@@ -4,7 +4,16 @@ const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 let currentAudio = null;
 let currentBlobUrl = null;
 let activeMessageId = null;
+let preferredVoiceLang = "en-IN";
 const listeners = new Set();
+
+export function setPreferredVoiceLang(lang) {
+  preferredVoiceLang = lang === "ta-IN" ? "ta-IN" : "en-IN";
+}
+
+export function getPreferredVoiceLang() {
+  return preferredVoiceLang;
+}
 
 function notifyListeners() {
   const isPlaying = isAudioSpeaking();

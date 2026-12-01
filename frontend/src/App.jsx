@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
-import { stopAudio } from "./utils/audioService";
+import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
+import { playNeuralTTS, stopAudio, setPreferredVoiceLang } from "./utils/audioService";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -34,6 +35,15 @@ const BACKEND_URL = `${API_BASE}/api/v1/chat`;
 const GROQ_CHAT_URL = `${API_BASE}/api/groq-chat`;
 const STUDY_AGENT_URL = `${API_BASE}/api/study-agent`;
 const HISTORY_URL = `${API_BASE}/api/v1/history`;
+const PERSONALIZATION_URL = `${API_BASE}/api/personalization`;
+
+const DEFAULT_MEMORY = { aboutYou: "", responseStyle: "" };
+const DEFAULT_GEMS_STATE = { activeGemId: "", customGems: [] };
+const DEFAULT_VOICE_SETTINGS = { voice: "ta-IN", autoRead: false };
+
+function getTodayDateKey() {
+  return new Date().toISOString().slice(0, 10);
+}
 
 function getUserStorageKeys(uid) {
   return {
@@ -41,7 +51,13 @@ function getUserStorageKeys(uid) {
     currentId: `vexa_current_id_${uid}`,
     pinned: `vexa_pinned_${uid}`,
     model: `vexa_model_${uid}`,
-    theme: `vexa_theme_${uid}`
+    theme: `vexa_theme_${uid}`,
+    lang: `vexa_lang_${uid}`,
+    memory: `vexa_memory_${uid}`,
+    gems: `vexa_gems_${uid}`,
+    voice: `vexa_voice_${uid}`,
+    usageToday: `vexa_usage_${uid}_${getTodayDateKey()}`,
+    sharedLinks: `vexa_shared_links_${uid}`
   };
 }
 
@@ -69,15 +85,25 @@ export default function App() {
   const [conversations, setConversations] = useState([]);
   const [pinnedIds, setPinnedIds] = useState([]);
   const [currentConversationId, setCurrentConversationId] = useState(null);
-  const [theme, setTheme] = useState("dark");
+  const [theme, setTheme] = useState("obsidian-emerald");
+  const [preferredLanguage, setPreferredLanguage] = useState("auto");
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
 
-  // AI Model States (Default to Groq 70B)
+  // AI Model & Personalization States (Default to Groq 70B)
   const [selectedModel, setSelectedModel] = useState("groq");
   const [activeWorkspace, setActiveWorkspace] = useState("general");
   const [externalPrompt, setExternalPrompt] = useState(null);
+  const [memory, setMemory] = useState(DEFAULT_MEMORY);
+  const [gemsState, setGemsState] = useState(DEFAULT_GEMS_STATE);
+  const [voiceSettings, setVoiceSettings] = useState(DEFAULT_VOICE_SETTINGS);
+  const [dailyUsageCount, setDailyUsageCount] = useState(0);
+  const [sharedLinks, setSharedLinks] = useState([]);
+
+  // VEXA Tabbed Settings Modal State
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState("general");
 
   const activeUidRef = useRef(null);
   const hydratedUidRef = useRef(null);
@@ -89,8 +115,18 @@ export default function App() {
     setPinnedIds([]);
     setCurrentConversationId(null);
     setSelectedModel("groq");
+    setTheme("obsidian-emerald");
+    setPreferredLanguage("auto");
     setActiveWorkspace("general");
     setExternalPrompt(null);
+    setMemory(DEFAULT_MEMORY);
+    setGemsState(DEFAULT_GEMS_STATE);
+    setVoiceSettings(DEFAULT_VOICE_SETTINGS);
+    setPreferredVoiceLang(DEFAULT_VOICE_SETTINGS.voice);
+    setDailyUsageCount(0);
+    setSharedLinks([]);
+    setIsSettingsOpen(false);
+    setSettingsTab("general");
     setIsLoading(false);
   };
 
@@ -119,7 +155,6 @@ export default function App() {
         resolvedUser && isUserVerified(resolvedUser) ? resolvedUser.uid : null;
 
       if (activeUidRef.current !== nextUid) {
-        // Immediately wipe previous user's in-memory state before loading new user
         resetInMemoryUserState();
         activeUidRef.current = nextUid;
       }
@@ -137,6 +172,20 @@ export default function App() {
       ? (auth.currentUser || user).uid
       : null;
 
+  // Sync personalization (memory, gems, preferredLanguage) to backend per uid
+  const syncPersonalizationToBackend = async (uid, partial) => {
+    if (!uid) return;
+    try {
+      await fetch(PERSONALIZATION_URL, {
+        method: "POST",
+        headers: getAuthHeaders(uid),
+        body: JSON.stringify({ userId: uid, ...partial })
+      });
+    } catch (err) {
+      console.warn("Could not sync personalization to backend:", err);
+    }
+  };
+
   // Load strictly isolated per-user data whenever verifiedUid changes
   useEffect(() => {
     if (!verifiedUid) {
@@ -152,7 +201,11 @@ export default function App() {
 
     // 1. Hydrate immediately from this user's own uid-scoped localStorage
     const savedTheme = localStorage.getItem(keys.theme);
-    setTheme(savedTheme === "light" ? "light" : "dark");
+    const validThemes = ["obsidian-emerald", "oled-black", "slate-dark", "light"];
+    setTheme(validThemes.includes(savedTheme) ? savedTheme : "obsidian-emerald");
+
+    const savedLang = localStorage.getItem(keys.lang);
+    setPreferredLanguage(savedLang || "auto");
 
     const savedPinned = readScopedJson(keys.pinned, []);
     const normalizedPinned = Array.isArray(savedPinned) ? savedPinned : [];
@@ -162,6 +215,32 @@ export default function App() {
     if (savedModel) {
       setSelectedModel(savedModel);
     }
+
+    const savedMemory = readScopedJson(keys.memory, DEFAULT_MEMORY);
+    setMemory({
+      aboutYou: savedMemory?.aboutYou || "",
+      responseStyle: savedMemory?.responseStyle || ""
+    });
+
+    const savedGems = readScopedJson(keys.gems, DEFAULT_GEMS_STATE);
+    setGemsState({
+      activeGemId: savedGems?.activeGemId || "",
+      customGems: Array.isArray(savedGems?.customGems) ? savedGems.customGems : []
+    });
+
+    const savedVoice = readScopedJson(keys.voice, DEFAULT_VOICE_SETTINGS);
+    const resolvedVoice = {
+      voice: savedVoice?.voice || "ta-IN",
+      autoRead: Boolean(savedVoice?.autoRead)
+    };
+    setVoiceSettings(resolvedVoice);
+    setPreferredVoiceLang(resolvedVoice.voice);
+
+    const savedUsage = parseInt(localStorage.getItem(keys.usageToday) || "0", 10);
+    setDailyUsageCount(Number.isFinite(savedUsage) ? savedUsage : 0);
+
+    const savedLinks = readScopedJson(keys.sharedLinks, []);
+    setSharedLinks(Array.isArray(savedLinks) ? savedLinks : []);
 
     const savedConvs = readScopedJson(keys.conversations, []);
     const scopedLocalConvs = Array.isArray(savedConvs)
@@ -184,8 +263,39 @@ export default function App() {
 
     hydratedUidRef.current = verifiedUid;
 
-    // 2. Fetch authoritative per-user history from backend and Firestore
+    // 2. Fetch authoritative per-user history & personalization from backend and Firestore
     const loadRemoteUserData = async () => {
+      try {
+        const persRes = await fetch(
+          `${PERSONALIZATION_URL}?userId=${encodeURIComponent(verifiedUid)}`,
+          { headers: getAuthHeaders(verifiedUid) }
+        );
+        if (persRes.ok && !cancelled && activeUidRef.current === verifiedUid) {
+          const pers = await persRes.json();
+          if (pers.aboutYou || pers.responseStyle) {
+            setMemory({
+              aboutYou: pers.aboutYou || "",
+              responseStyle: pers.responseStyle || ""
+            });
+          }
+          if (pers.activeGemId !== undefined || Array.isArray(pers.customGems)) {
+            setGemsState((prev) => ({
+              activeGemId: pers.activeGemId !== undefined ? pers.activeGemId : prev.activeGemId,
+              customGems: Array.isArray(pers.customGems) && pers.customGems.length > 0
+                ? pers.customGems
+                : prev.customGems
+            }));
+          }
+          if (pers.preferredLanguage) {
+            setPreferredLanguage(pers.preferredLanguage);
+          }
+        }
+      } catch {
+        // Offline / localStorage fallback
+      }
+
+      if (cancelled || activeUidRef.current !== verifiedUid) return;
+
       let loadedHistory = null;
 
       try {
@@ -205,7 +315,6 @@ export default function App() {
         console.warn("Backend history fetch fallback to local/Firestore.", err);
       }
 
-      // Also query Firestore strictly under users/${uid}/conversations filtered by userId == uid
       try {
         const convQuery = query(
           collection(db, "users", verifiedUid, "conversations"),
@@ -223,7 +332,7 @@ export default function App() {
           }
         }
       } catch {
-        // Firestore offline or rules unavailable — backend & scoped localStorage handle persistence
+        // Firestore offline or rules unavailable
       }
 
       if (cancelled || activeUidRef.current !== verifiedUid) return;
@@ -249,15 +358,19 @@ export default function App() {
   // Persist user conversations strictly under vexa_conversations_${verifiedUid}
   useEffect(() => {
     if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
-    const keys = getUserStorageKeys(verifiedUid);
-    localStorage.setItem(keys.conversations, JSON.stringify(conversations));
+    localStorage.setItem(
+      getUserStorageKeys(verifiedUid).conversations,
+      JSON.stringify(conversations)
+    );
   }, [conversations, verifiedUid]);
 
   // Persist pinned conversation IDs strictly under vexa_pinned_${verifiedUid}
   useEffect(() => {
     if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
-    const keys = getUserStorageKeys(verifiedUid);
-    localStorage.setItem(keys.pinned, JSON.stringify(pinnedIds));
+    localStorage.setItem(
+      getUserStorageKeys(verifiedUid).pinned,
+      JSON.stringify(pinnedIds)
+    );
   }, [pinnedIds, verifiedUid]);
 
   // Persist active conversation ID strictly under vexa_current_id_${verifiedUid}
@@ -271,30 +384,80 @@ export default function App() {
     }
   }, [currentConversationId, verifiedUid]);
 
-  // Toggle Dark/Light mode body class & persist under uid if logged in
+  // Apply appearance theme classes & persist per user uid
   useEffect(() => {
+    document.body.classList.remove("light-mode", "theme-oled-black", "theme-slate-dark");
     if (theme === "light") {
       document.body.classList.add("light-mode");
-    } else {
-      document.body.classList.remove("light-mode");
+    } else if (theme === "oled-black") {
+      document.body.classList.add("theme-oled-black");
+    } else if (theme === "slate-dark") {
+      document.body.classList.add("theme-slate-dark");
     }
     if (verifiedUid && hydratedUidRef.current === verifiedUid) {
       localStorage.setItem(getUserStorageKeys(verifiedUid).theme, theme);
     }
   }, [theme, verifiedUid]);
 
-  // Persist selected model per user uid
+  // Persist selected model, language, memory, gems, voice, sharedLinks per user uid
   useEffect(() => {
     if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
     localStorage.setItem(getUserStorageKeys(verifiedUid).model, selectedModel);
   }, [selectedModel, verifiedUid]);
+
+  useEffect(() => {
+    if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
+    localStorage.setItem(getUserStorageKeys(verifiedUid).lang, preferredLanguage);
+  }, [preferredLanguage, verifiedUid]);
+
+  useEffect(() => {
+    if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
+    localStorage.setItem(getUserStorageKeys(verifiedUid).memory, JSON.stringify(memory));
+  }, [memory, verifiedUid]);
+
+  useEffect(() => {
+    if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
+    localStorage.setItem(getUserStorageKeys(verifiedUid).gems, JSON.stringify(gemsState));
+  }, [gemsState, verifiedUid]);
+
+  useEffect(() => {
+    setPreferredVoiceLang(voiceSettings.voice);
+    if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
+    localStorage.setItem(
+      getUserStorageKeys(verifiedUid).voice,
+      JSON.stringify(voiceSettings)
+    );
+  }, [voiceSettings, verifiedUid]);
+
+  useEffect(() => {
+    if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
+    localStorage.setItem(
+      getUserStorageKeys(verifiedUid).sharedLinks,
+      JSON.stringify(sharedLinks)
+    );
+  }, [sharedLinks, verifiedUid]);
+
+  const incrementDailyUsage = (uid) => {
+    if (!uid) return;
+    const usageKey = getUserStorageKeys(uid).usageToday;
+    setDailyUsageCount((prev) => {
+      const next = prev + 1;
+      localStorage.setItem(usageKey, String(next));
+      return next;
+    });
+  };
+
+  // Resolve active VEXA Gem system prompt if one is selected
+  const activeGem =
+    [...DEFAULT_VEXA_GEMS, ...(gemsState.customGems || [])].find(
+      (g) => g.id === gemsState.activeGemId
+    ) || null;
 
   // Per-user Firestore & Backend persistence helpers
   const saveConversationToFirestore = async (uid, conversation) => {
     try {
       const sanitizedMessages = (conversation.messages || []).map((m) => {
         const copy = { ...m };
-        // Guard Firestore 1MB document limit for large inline base64 images
         if (copy.image && copy.image.length > 250000) {
           copy.image = null;
         }
@@ -311,7 +474,7 @@ export default function App() {
         { merge: true }
       );
     } catch {
-      // Ignore Firestore write error if offline or rules disallow client writes
+      // Ignore Firestore error if offline/rules unavailable
     }
   };
 
@@ -344,7 +507,7 @@ export default function App() {
     try {
       await deleteDoc(doc(db, "users", uid, "conversations", id));
     } catch {
-      // Ignore Firestore delete error if unavailable
+      // Ignore
     }
   };
 
@@ -371,11 +534,10 @@ export default function App() {
         await batch.commit();
       }
     } catch {
-      // Ignore Firestore clear error if unavailable
+      // Ignore
     }
   };
 
-  // Get active conversation details
   const activeConversation =
     conversations.find((c) => c.id === currentConversationId) || null;
 
@@ -388,6 +550,7 @@ export default function App() {
   ) => {
     if (!text.trim() || !verifiedUid) return;
     const requestUid = verifiedUid;
+    incrementDailyUsage(requestUid);
 
     const isImage = attachment && attachment.mimeType?.startsWith("image/");
     const imageBase64Url = isImage
@@ -461,7 +624,7 @@ export default function App() {
         content: m.content
       }));
 
-      const effectiveModel = modelOverride || selectedModel || "gemini";
+      const effectiveModel = modelOverride || selectedModel || "groq";
       const isGroq =
         effectiveModel === "groq" ||
         effectiveModel === "groq-oss" ||
@@ -506,7 +669,10 @@ export default function App() {
         attachment: payloadAttachment,
         image: isImage ? imageBase64Url : null,
         images: isImage && imageBase64Url ? [imageBase64Url] : [],
-        liveWeb: liveWeb !== false
+        liveWeb: liveWeb !== false,
+        customInstructions: memory,
+        gemSystemPrompt: activeGem?.systemPrompt || "",
+        preferredLanguage
       };
 
       const response = await fetch(targetEndpoint, {
@@ -555,6 +721,12 @@ export default function App() {
         saveConversationToBackend(updated, requestUid);
         return prev.map((c) => (c.id === targetConvId ? updated : c));
       });
+
+      if (voiceSettings.autoRead) {
+        const hasTamil = /[\u0B80-\u0BFF]/.test(data.response);
+        const ttsLang = hasTamil ? "ta-IN" : voiceSettings.voice || "en-IN";
+        playNeuralTTS(data.response, ttsLang, aiMessage.id);
+      }
     } catch (error) {
       if (activeUidRef.current !== requestUid) return;
       console.error("AI chat error:", error);
@@ -587,6 +759,7 @@ export default function App() {
   const handleStudyAgent = async (topic, mode, attachment) => {
     if ((!topic?.trim() && !attachment) || !verifiedUid) return;
     const requestUid = verifiedUid;
+    incrementDailyUsage(requestUid);
 
     const modeLabels = {
       "2-marks": "2-Mark Q&A (Part-A)",
@@ -667,7 +840,10 @@ export default function App() {
           topic: cleanTopic,
           mode: mode || "16-marks",
           attachment: payloadAttachment,
-          model: selectedModel
+          model: selectedModel,
+          customInstructions: memory,
+          gemSystemPrompt: activeGem?.systemPrompt || "",
+          preferredLanguage
         })
       });
 
@@ -699,6 +875,12 @@ export default function App() {
         saveConversationToBackend(updated, requestUid);
         return prev.map((c) => (c.id === targetConvId ? updated : c));
       });
+
+      if (voiceSettings.autoRead) {
+        const hasTamil = /[\u0B80-\u0BFF]/.test(generatedNotes);
+        const ttsLang = hasTamil ? "ta-IN" : voiceSettings.voice || "en-IN";
+        playNeuralTTS(generatedNotes, ttsLang, aiMessage.id);
+      }
     } catch (err) {
       if (activeUidRef.current !== requestUid) return;
       console.error("Study Agent error:", err);
@@ -786,9 +968,10 @@ export default function App() {
     }
   };
 
-  // Clear all chats from history
-  const handleClearAll = () => {
+  // Clear all chats from history (with confirmation when called from sidebar, direct when confirmed in modal)
+  const handleClearAll = (skipConfirm = false) => {
     if (
+      skipConfirm === true ||
       window.confirm(
         "Are you sure you want to clear your entire chat history? This cannot be undone."
       )
@@ -798,6 +981,28 @@ export default function App() {
       setCurrentConversationId(null);
       clearAllConversationsFromBackend();
     }
+  };
+
+  const handleOpenSettings = (tab = "general") => {
+    setSettingsTab(tab);
+    setIsSettingsOpen(true);
+  };
+
+  const handleCreateShareLink = (conv) => {
+    if (!conv || !verifiedUid) return;
+    const shareId = `share-${Date.now().toString(36)}`;
+    const linkObj = {
+      id: shareId,
+      conversationId: conv.id,
+      title: conv.title || "VEXA Conversation",
+      url: `${window.location.origin}/?shared=${shareId}`,
+      createdAt: new Date().toISOString()
+    };
+    setSharedLinks((prev) => [linkObj, ...prev]);
+  };
+
+  const handleRevokeShareLink = (linkId) => {
+    setSharedLinks((prev) => prev.filter((l) => l.id !== linkId));
   };
 
   if (authLoading) {
@@ -845,10 +1050,18 @@ export default function App() {
         onRenameConversation={handleRenameConversation}
         onTogglePinConversation={handleTogglePinConversation}
         onNewChat={handleNewChat}
-        onClearAll={handleClearAll}
+        onClearAll={() => handleClearAll(false)}
         onLogout={handleLogout}
         theme={theme}
-        onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
+        onToggleTheme={() =>
+          setTheme((prev) =>
+            prev === "obsidian-emerald"
+              ? "oled-black"
+              : prev === "oled-black"
+                ? "slate-dark"
+                : "obsidian-emerald"
+          )
+        }
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         user={activeUser}
@@ -865,6 +1078,7 @@ export default function App() {
             setIsSidebarOpen(false);
           }
         }}
+        onOpenSettings={handleOpenSettings}
       />
 
       {/* Main Chat Panel scoped by active user uid */}
@@ -883,6 +1097,44 @@ export default function App() {
         onSelectWorkspace={setActiveWorkspace}
         externalPrompt={externalPrompt}
         onClearExternalPrompt={() => setExternalPrompt(null)}
+      />
+
+      {/* ChatGPT-Style Multi-Tabbed Settings Modal */}
+      <VexaSettingsModal
+        key={`settings-${activeUser.uid}`}
+        isOpen={isSettingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setIsSettingsOpen(false)}
+        user={activeUser}
+        theme={theme}
+        onChangeTheme={setTheme}
+        preferredLanguage={preferredLanguage}
+        onChangePreferredLanguage={(lang) => {
+          setPreferredLanguage(lang);
+          syncPersonalizationToBackend(activeUser.uid, { preferredLanguage: lang });
+        }}
+        selectedModel={selectedModel}
+        onChangeModel={setSelectedModel}
+        memory={memory}
+        onSaveMemory={(nextMem) => {
+          setMemory(nextMem);
+          syncPersonalizationToBackend(activeUser.uid, nextMem);
+        }}
+        gemsState={gemsState}
+        onUpdateGems={(nextGems) => {
+          setGemsState(nextGems);
+          syncPersonalizationToBackend(activeUser.uid, nextGems);
+        }}
+        voiceSettings={voiceSettings}
+        onUpdateVoiceSettings={setVoiceSettings}
+        dailyUsageCount={dailyUsageCount}
+        sharedLinks={sharedLinks}
+        activeConversation={activeConversation}
+        onCreateShareLink={handleCreateShareLink}
+        onRevokeShareLink={handleRevokeShareLink}
+        conversations={conversations}
+        onClearAllChats={() => handleClearAll(true)}
+        onLogout={handleLogout}
       />
     </div>
   );
