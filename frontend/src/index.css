@@ -1559,6 +1559,165 @@ body.light-mode .markdown-content tr:hover td {
   color: #6ee7b7;
   text-align: center;
   font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.vexa-login-message.error {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.3);
+  color: #fca5a5;
+}
+
+.vexa-auth-divider {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 22px 0 14px;
+  color: #71717a;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.vexa-auth-divider::before,
+.vexa-auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background-color: #27272a;
+}
+
+.vexa-social-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vexa-social-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background-color: #18181b;
+  border: 1px solid #2e2e34;
+  color: #fafafa;
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
+}
+
+.vexa-social-btn:hover:not(:disabled) {
+  background-color: #1c1c21;
+  border-color: #10b981;
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.16);
+  transform: translateY(-1px);
+}
+
+.vexa-social-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.vexa-verify-card {
+  text-align: center;
+}
+
+.vexa-verify-email-box {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background-color: #18181b;
+  border: 1px solid #2e2e34;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+  box-sizing: border-box;
+}
+
+.vexa-verify-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #71717a;
+  font-weight: 600;
+}
+
+.vexa-verify-address {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  color: #10b981;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.vexa-verify-hint {
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: #a1a1aa;
+  margin-bottom: 20px;
+}
+
+.vexa-verify-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vexa-secondary-btn {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background-color: #18181b;
+  border: 1px solid #2e2e34;
+  color: #fafafa;
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.vexa-secondary-btn:hover:not(:disabled) {
+  background-color: #1c1c21;
+  border-color: #10b981;
+}
+
+.vexa-secondary-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.vexa-ghost-btn {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: transparent;
+  border: 1px solid #27272a;
+  color: #a1a1aa;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.vexa-ghost-btn:hover:not(:disabled) {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.vexa-ghost-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .vexa-toggle-auth {

@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const path = require("path");
 const fs = require("fs");
+const dns = require("dns/promises");
 const multer = require("multer");
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -1787,6 +1788,118 @@ app.post(["/api/transcribe", "/api/v1/transcribe"], upload.any(), async (req, re
     text: "Hello! Audio received, but transcription requires a valid GROQ_API_KEY or GEMINI_API_KEY.",
     provider: "fallback"
   });
+});
+
+// -------------------------------------------------------------
+// ORIGINAL EMAIL DOMAIN & DNS MX VERIFICATION ENDPOINT
+// POST /api/verify-email-domain
+// -------------------------------------------------------------
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  "tempmail.com",
+  "10minutemail.com",
+  "10minutemail.net",
+  "guerrillamail.com",
+  "guerrillamail.info",
+  "guerrillamail.net",
+  "guerrillamail.org",
+  "guerrillamail.biz",
+  "guerrillamail.de",
+  "grr.la",
+  "sharklasers.com",
+  "yopmail.com",
+  "yopmail.fr",
+  "yopmail.net",
+  "mailinator.com",
+  "throwawaymail.com",
+  "trashmail.com",
+  "trashmail.net",
+  "fakeinbox.com",
+  "getnada.com",
+  "dispostable.com",
+  "temp-mail.org",
+  "temp-mail.io",
+  "tempmailo.com",
+  "tempail.com",
+  "maildrop.cc",
+  "mintemail.com",
+  "mytemp.email",
+  "mohmal.com",
+  "burnermail.io",
+  "emailondeck.com",
+  "harakirimail.com",
+  "spamgourmet.com",
+  "discard.email",
+  "mailnesia.com",
+  "anonbox.net",
+  "mailcatch.com",
+  "mailexpire.com",
+  "spam4.me",
+  "wegwerfmail.de"
+]);
+
+function isDisposableDomain(domain) {
+  if (!domain) return false;
+  if (DISPOSABLE_EMAIL_DOMAINS.has(domain)) return true;
+  for (const blocked of DISPOSABLE_EMAIL_DOMAINS) {
+    if (domain.endsWith(`.${blocked}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+app.post("/api/verify-email-domain", async (req, res) => {
+  try {
+    const rawEmail = req.body?.email;
+    const normalizedEmail = typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    if (!normalizedEmail || !emailRegex.test(normalizedEmail)) {
+      return res.status(400).json({
+        valid: false,
+        reason: "invalid_format",
+        error: "Please enter a valid email address."
+      });
+    }
+
+    const domain = normalizedEmail.split("@")[1];
+
+    if (isDisposableDomain(domain)) {
+      return res.status(400).json({
+        valid: false,
+        reason: "disposable",
+        error: "Disposable or temporary email addresses are not allowed. Please use your original email."
+      });
+    }
+
+    const mxRecords = await dns.resolveMx(domain);
+    const activeMx = Array.isArray(mxRecords)
+      ? mxRecords.filter((rec) => rec && rec.exchange && rec.exchange.trim() !== "" && rec.exchange !== ".")
+      : [];
+
+    if (activeMx.length === 0) {
+      return res.status(400).json({
+        valid: false,
+        reason: "no_mx",
+        error: `Email domain "${domain}" does not have active mail servers. Please use an original email.`
+      });
+    }
+
+    return res.json({
+      valid: true,
+      email: normalizedEmail,
+      domain,
+      mxCount: activeMx.length
+    });
+  } catch (err) {
+    const code = err?.code || "";
+    console.warn("Email MX verification rejected:", code, err?.message);
+    return res.status(400).json({
+      valid: false,
+      reason: "mx_lookup_failed",
+      error: "This email domain could not be verified with active mail servers (MX check failed). Please use a real email."
+    });
+  }
 });
 
 let server;

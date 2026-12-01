@@ -7,7 +7,19 @@ import { stopAudio } from "./utils/audioService";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
-import { auth } from "./firebase";
+import { auth, reload } from "./firebase";
+
+const TRUSTED_OAUTH_PROVIDERS = ["google.com", "microsoft.com", "github.com"];
+
+function isUserVerified(currentUser) {
+  if (!currentUser) return false;
+  if (currentUser.emailVerified === true) return true;
+  return Boolean(
+    currentUser.providerData?.some((provider) =>
+      TRUSTED_OAUTH_PROVIDERS.includes(provider.providerId)
+    )
+  );
+}
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 const BACKEND_URL = `${API_BASE}/api/v1/chat`;
@@ -20,6 +32,7 @@ const SETTINGS_URL = `${API_BASE}/api/v1/settings`;
 export default function App() {
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authVersion, setAuthVersion] = useState(0);
 
   const handleLogout = async () => {
     try {
@@ -30,8 +43,16 @@ export default function App() {
   };
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      if (currentUser && !isUserVerified(currentUser)) {
+        try {
+          await reload(currentUser);
+        } catch {
+          // Ignore network errors during initial reload check
+        }
+      }
+      setUser(auth.currentUser || currentUser);
+      setAuthVersion((v) => v + 1);
       setAuthLoading(false);
     });
 
@@ -565,8 +586,19 @@ export default function App() {
     );
   }
 
-  if (!user) {
-    return <Login />;
+  const activeUser = auth.currentUser || user;
+
+  if (!activeUser || !isUserVerified(activeUser)) {
+    return (
+      <Login
+        key={authVersion}
+        unverifiedUser={activeUser && !isUserVerified(activeUser) ? activeUser : null}
+        onVerificationUpdated={() => {
+          setUser(auth.currentUser);
+          setAuthVersion((v) => v + 1);
+        }}
+      />
+    );
   }
 
   return (
