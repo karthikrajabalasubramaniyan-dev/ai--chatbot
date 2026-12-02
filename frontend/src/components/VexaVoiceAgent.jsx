@@ -56,6 +56,8 @@ export default function VexaVoiceAgent({
   const [aiCaption, setAiCaption] = useState("");
   const [statusNotice, setStatusNotice] = useState("");
   const [speakerStatus, setSpeakerStatus] = useState("idle");
+  const [ttsDiagnostic, setTtsDiagnostic] = useState("");
+  const lastReplyRef = useRef({ text: "", lang: "ta-IN" });
 
   const isActiveRef = useRef(false);
   const isMutedRef = useRef(false);
@@ -445,41 +447,13 @@ export default function VexaVoiceAgent({
 
         if (!isActiveRef.current) return;
 
-        // Release Android mic MediaStream & suspend AudioContext before speaking
-        await releaseMicForSpeech();
-        if (!isActiveRef.current) return;
-
-        setSpeakerStatus("playing");
-        updateState("speaking");
-
         const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
         const ttsLang =
           hasTamil || preferredLanguage === "tamil"
             ? "ta-IN"
             : voiceSettings?.voice || "ta-IN";
 
-        const playbackResult = await playNeuralTTSUntilEnd(replyText, {
-          lang: ttsLang,
-          messageId: `voice-${Date.now()}`,
-          timeoutMs: 8000,
-          speed: Number(voiceSettings?.speed) || 1.0,
-          onStateChange: (audioState) => {
-            if (isActiveRef.current) {
-              setSpeakerStatus(
-                audioState === "blocked" ? "blocked" : audioState === "ended" ? "idle" : "playing"
-              );
-            }
-          }
-        });
-
-        setSpeakerStatus("idle");
-
-        // Re-acquire getUserMedia mic stream cleanly after TTS ends and resume Listening...
-        if (isActiveRef.current && !isMutedRef.current) {
-          if (playbackResult?.completed && !playbackResult?.interrupted) {
-            startListeningCycle();
-          }
-        }
+        await speakTextTurn(replyText, ttsLang);
       } catch (err) {
         if (!isActiveRef.current) return;
         console.warn("Voice turn transient issue, auto-retrying:", err?.message);
@@ -496,10 +470,62 @@ export default function VexaVoiceAgent({
       preferredLanguage,
       voiceSettings,
       onAppendVoiceTurn,
-      releaseMicForSpeech,
       transcribeAudioTurn,
       scheduleAutoRetryToListen
     ]
+  );
+
+  const speakTextTurn = useCallback(
+    async (textToSpeak, ttsLang = "ta-IN") => {
+      if (!isActiveRef.current || !textToSpeak?.trim()) return;
+      lastReplyRef.current = { text: textToSpeak, lang: ttsLang };
+
+      // Release Android mic MediaStream & suspend AudioContext before speaking
+      await releaseMicForSpeech();
+      if (!isActiveRef.current) return;
+
+      setSpeakerStatus("playing");
+      setTtsDiagnostic("");
+      updateState("speaking");
+
+      const playbackResult = await playNeuralTTSUntilEnd(textToSpeak, {
+        lang: ttsLang,
+        messageId: `voice-${Date.now()}`,
+        timeoutMs: 8000,
+        speed: Number(voiceSettings?.speed) || 1.0,
+        onStateChange: (audioState, detail) => {
+          if (!isActiveRef.current) return;
+          if (audioState === "blocked") {
+            setSpeakerStatus("blocked");
+            setTtsDiagnostic(detail || "Autoplay blocked — tap to unmute");
+          } else if (audioState === "fallback") {
+            console.warn("[VEXA Voice TTS Fallback]", detail);
+            setSpeakerStatus("playing");
+            setTtsDiagnostic(detail ? `Fallback voice (${detail})` : "Using device voice fallback");
+          } else if (audioState === "playing") {
+            setSpeakerStatus("playing");
+            if (detail === "Web Audio MP3") {
+              setTtsDiagnostic("");
+            }
+          } else if (audioState === "ended") {
+            setSpeakerStatus("idle");
+          }
+        }
+      });
+
+      setSpeakerStatus("idle");
+
+      // Re-acquire getUserMedia mic stream cleanly after TTS ends and resume Listening...
+      if (isActiveRef.current) {
+        if (isMutedRef.current) {
+          updateState("muted");
+        } else if (playbackResult?.completed && !playbackResult?.interrupted) {
+          startListeningCycle();
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [releaseMicForSpeech, voiceSettings]
   );
 
   const startListeningCycle = useCallback(async () => {
@@ -625,6 +651,8 @@ export default function VexaVoiceAgent({
     setUserCaption("");
     setAiCaption("");
     setStatusNotice("");
+    setTtsDiagnostic("");
+    lastReplyRef.current = { text: "", lang: voiceSettings?.voice || "ta-IN" };
     startListeningCycle();
 
     return () => {
@@ -666,6 +694,21 @@ export default function VexaVoiceAgent({
       setStatusNotice("");
       startListeningCycle();
     }
+  };
+
+  const handleSpeakTest = async () => {
+    unlockAudioPlayback();
+    const targetText =
+      lastReplyRef.current?.text?.trim() ||
+      aiCaption?.trim() ||
+      "Hello! VEXA voice audio is active and working.";
+    const targetLang =
+      lastReplyRef.current?.lang ||
+      (/[\u0B80-\u0BFF]/.test(targetText) ? "ta-IN" : voiceSettings?.voice || "en-IN");
+    if (!aiCaption) {
+      setAiCaption(targetText);
+    }
+    await speakTextTurn(targetText, targetLang);
   };
 
   const handleEndSession = () => {
@@ -756,14 +799,28 @@ export default function VexaVoiceAgent({
               onClick={async () => {
                 try {
                   unlockAudioPlayback();
-                  const resumed = await retryBlockedAudio();
-                  if (resumed) setSpeakerStatus("playing");
+                  if (speakerStatus === "blocked") {
+                    const resumed = await retryBlockedAudio();
+                    if (resumed) {
+                      setSpeakerStatus("playing");
+                      setTtsDiagnostic("");
+                    }
+                  } else {
+                    await handleSpeakTest();
+                  }
                 } catch (_) {}
               }}
-              title={speakerStatus === "blocked" ? "Tap to enable voice audio" : "Audio Playing"}
+              title={
+                speakerStatus === "blocked"
+                  ? "Tap to enable voice audio"
+                  : "Tap to replay last VEXA reply"
+              }
             >
               {speakerStatus === "blocked" ? "🔇 Tap to Unmute" : "🔊 Audio Playing"}
             </button>
+            {ttsDiagnostic && (
+              <div className="vexa-voice-tts-diagnostic">{ttsDiagnostic}</div>
+            )}
             <div className="vexa-voice-interrupt-hint">Tap orb to interrupt</div>
           </div>
         )}
@@ -807,6 +864,16 @@ export default function VexaVoiceAgent({
 
       {/* Bottom Controls */}
       <footer className="vexa-voice-controls">
+        <button
+          type="button"
+          className="vexa-voice-ctrl-btn speak-test"
+          onClick={handleSpeakTest}
+          title="Speak Test / Replay last VEXA reply"
+          aria-label="Speak Test"
+        >
+          🔊 Speak Test
+        </button>
+
         <button
           type="button"
           className={`vexa-voice-ctrl-btn mute ${isMuted ? "is-muted" : ""}`}
