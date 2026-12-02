@@ -9,48 +9,129 @@ export function isLocalHost() {
   return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 }
 
+const RAW_ENV_API_URL = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+
+function getConfiguredRemoteUrl() {
+  if (!RAW_ENV_API_URL) return "";
+  if (!isLocalHost() && (RAW_ENV_API_URL.includes("localhost") || RAW_ENV_API_URL.includes("127.0.0.1"))) {
+    return "";
+  }
+  return RAW_ENV_API_URL;
+}
+
 export function getApiBaseUrl() {
-  const envUrl = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+  const remoteUrl = getConfiguredRemoteUrl();
 
   if (typeof window === "undefined") {
-    return envUrl || "http://localhost:5000";
+    return RAW_ENV_API_URL || "http://localhost:5000";
   }
 
   if (!isLocalHost()) {
-    if (!envUrl || envUrl.includes("localhost") || envUrl.includes("127.0.0.1")) {
-      return "";
-    }
-    return envUrl;
+    return remoteUrl || "";
   }
 
-  return envUrl || "http://localhost:5000";
+  return RAW_ENV_API_URL || "http://localhost:5000";
 }
 
 export const API_BASE = getApiBaseUrl();
 
+async function inspectApiResponse(res) {
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  if (contentType.includes("audio/") && res.ok) {
+    return { isEmpty: false, isHtml: false, snippet: "" };
+  }
+
+  const rawText = await res.clone().text().catch(() => "");
+  const trimmed = (rawText || "").trim();
+  const isEmpty = trimmed.length === 0;
+  const isHtml =
+    contentType.includes("text/html") ||
+    trimmed.startsWith("<!DOCTYPE") ||
+    trimmed.startsWith("<!doctype") ||
+    trimmed.startsWith("<html");
+
+  return {
+    isEmpty,
+    isHtml,
+    snippet: trimmed ? trimmed.slice(0, 200) : "empty body",
+  };
+}
+
 /**
  * Fetches an API path (e.g. "/api/groq-chat") using API_BASE, and automatically
- * falls back to relative same-origin path if a remote VITE_API_URL fails to fetch in production.
+ * retries against same-origin or configured VITE_API_URL if a response fails,
+ * returns HTML, or returns an empty body (content-length: 0).
  */
 export async function fetchApi(path, init = {}) {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const isApiPath = normalizedPath.startsWith("/api/");
+  const remoteUrl = getConfiguredRemoteUrl();
   const primaryUrl = `${API_BASE}${normalizedPath}`;
+  const fallbackUrl =
+    primaryUrl === normalizedPath
+      ? remoteUrl
+        ? `${remoteUrl}${normalizedPath}`
+        : ""
+      : normalizedPath;
+
+  let primaryError = null;
+  let primaryInspection = null;
+  let primaryStatus = 0;
 
   try {
-    return await fetch(primaryUrl, init);
+    const primaryRes = await fetch(primaryUrl, init);
+    primaryStatus = primaryRes.status;
+
+    if (!isApiPath) {
+      return primaryRes;
+    }
+
+    primaryInspection = await inspectApiResponse(primaryRes);
+    const shouldRetry =
+      primaryInspection.isEmpty ||
+      primaryInspection.isHtml ||
+      primaryRes.status === 404 ||
+      primaryRes.status === 405;
+
+    if (!shouldRetry) {
+      return primaryRes;
+    }
+
+    console.warn(
+      `[VEXA API] Primary response invalid (${primaryRes.status}, empty=${primaryInspection.isEmpty}, html=${primaryInspection.isHtml}) from ${primaryUrl}`
+    );
   } catch (err) {
-    if (!isLocalHost() && API_BASE !== "") {
-      const fallbackRes = await fetch(normalizedPath, init);
-      const contentType = (fallbackRes.headers.get("content-type") || "").toLowerCase();
-      if (normalizedPath.startsWith("/api/") && contentType.includes("text/html")) {
-        throw new Error(
-          `Backend server unreachable at ${primaryUrl} (${err?.message || "network error"}), and same-origin ${normalizedPath} returned HTML instead of JSON API.`
-        );
-      }
+    primaryError = err;
+    console.warn(`[VEXA API] Primary fetch failed for ${primaryUrl}:`, err?.message || err);
+  }
+
+  if (fallbackUrl && fallbackUrl !== primaryUrl) {
+    const fallbackRes = await fetch(fallbackUrl, init);
+    if (!isApiPath) {
       return fallbackRes;
     }
-    throw err;
+
+    const fallbackInspection = await inspectApiResponse(fallbackRes);
+    if (!fallbackInspection.isEmpty && !fallbackInspection.isHtml) {
+      return fallbackRes;
+    }
+
+    throw new Error(
+      `Backend API invalid response from both ${primaryUrl} (` +
+      (primaryError
+        ? primaryError.message || "network error"
+        : `HTTP ${primaryStatus}: ${primaryInspection?.snippet || "empty body"}`) +
+      `) and ${fallbackUrl} (HTTP ${fallbackRes.status}: ${fallbackInspection.snippet}).`
+    );
   }
+
+  if (primaryError) {
+    throw primaryError;
+  }
+
+  throw new Error(
+    `Received invalid response from ${primaryUrl} (HTTP ${primaryStatus}: ${primaryInspection?.snippet || "empty body"}).`
+  );
 }
 
 /**

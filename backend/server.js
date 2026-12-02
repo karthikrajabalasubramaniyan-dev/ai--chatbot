@@ -23,21 +23,15 @@ try {
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.get("/", (req, res) => {
-  res.json({
-    status: "Running",
-    message: "VEXA Chatbot Backend API",
-    version: "2.1.0"
-  });
-});
-
-app.use(cors({
+const corsOptions = {
   origin: true,
   credentials: true,
   methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept", "Origin", "X-User-Id"]
-}));
-app.options("*", cors());
+};
+
+app.use(cors(corsOptions));
+app.options("*", cors(corsOptions));
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
@@ -205,7 +199,12 @@ app.get(["/api/health", "/api/v1/health"], (req, res) => {
     !isPlaceholderKey(openaiKey) ||
     !isPlaceholderKey(claudeKey)
   );
-  res.json({ status: "ok", mode: isLive ? "live" : "mock" });
+  return res.status(200).json({
+    status: "ok",
+    service: "vexa-backend",
+    timestamp: Date.now(),
+    mode: isLive ? "live" : "mock"
+  });
 });
 
 // Settings API endpoints (Strictly isolated per userId)
@@ -423,7 +422,7 @@ function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, prefe
     sections.push(`ACTIVE VEXA GEM PERSONA INSTRUCTIONS:\n${gemSystemPrompt.trim()}`);
   }
 
-  if (personalization?.isVoiceTurn) {
+  if (isVoiceTurn) {
     sections.push(`LIVE VOICE TURN MODE:
 - Your response will be read aloud immediately in a real-time hands-free voice conversation.
 - Keep your reply concise, warm, and naturally spoken (usually 2 to 4 crisp sentences unless the user explicitly asks for a deep explanation).
@@ -920,6 +919,7 @@ async function executeAiGeneration(modelName, apiKey, payload) {
 // CHAT API HANDLER (Supports /api/v1/chat and /api/chat)
 // -------------------------------------------------------------
 async function handleChatRequest(req, res) {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
   const {
     message,
     history,
@@ -934,8 +934,11 @@ async function handleChatRequest(req, res) {
     gemSystemPrompt,
     preferredLanguage,
     isVoiceTurn = false
-  } = req.body;
+  } = body;
   const userId = extractUserId(req);
+  console.log(
+    `[API] ${req.method} ${req.originalUrl} | uid=${userId || "anon"} | model=${model || "auto"} | msgLen=${typeof message === "string" ? message.length : 0}`
+  );
   const conversationHistory = Array.isArray(history) ? history : (Array.isArray(bodyMessages) ? bodyMessages : []);
 
   if (!message && !attachment && !image && !(images && images.length)) {
@@ -1003,7 +1006,7 @@ async function handleChatRequest(req, res) {
   // If no live models are configured at all, return safe mock response
   if (modelsToAttempt.length === 0) {
     const mockReply = getMockResponse(message, activeModel);
-    return res.json({
+    return res.status(200).json({
       success: true,
       reply: mockReply,
       response: mockReply,
@@ -1034,7 +1037,7 @@ async function handleChatRequest(req, res) {
   }
 
   if (finalResponse && finalResponse.trim()) {
-    return res.json({
+    return res.status(200).json({
       success: true,
       reply: finalResponse,
       response: finalResponse,
@@ -1056,7 +1059,7 @@ async function handleChatRequest(req, res) {
     });
   }
 
-  return res.json({
+  return res.status(200).json({
     success: true,
     reply: safeFallback,
     response: safeFallback,
@@ -1067,13 +1070,18 @@ async function handleChatRequest(req, res) {
   });
 }
 
-app.post(["/api/v1/chat", "/api/chat"], handleChatRequest);
+function asyncHandler(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
+app.post(["/api/v1/chat", "/api/chat"], asyncHandler(handleChatRequest));
 
 // -------------------------------------------------------------
 // GROQ CHAT ENDPOINT (POST /api/groq-chat, aliased to /api/hf-chat)
 // Ultra-fast OpenAI-compatible endpoint with multi-model cascade & Gemini fallback
 // -------------------------------------------------------------
 async function handleGroqChatRequest(req, res) {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
   const {
     message,
     history,
@@ -1088,8 +1096,11 @@ async function handleGroqChatRequest(req, res) {
     gemSystemPrompt,
     preferredLanguage,
     isVoiceTurn = false
-  } = req.body;
+  } = body;
   const userId = extractUserId(req);
+  console.log(
+    `[API] ${req.method} ${req.originalUrl} | uid=${userId || "anon"} | model=${requestedModel || "groq"} | msgLen=${typeof message === "string" ? message.length : 0}`
+  );
   const conversationHistory = Array.isArray(history) ? history : (Array.isArray(bodyMessages) ? bodyMessages : []);
 
   if (!message && !image && !(images && images.length) && !attachment) {
@@ -1158,7 +1169,7 @@ async function handleGroqChatRequest(req, res) {
         });
         if (geminiReply && String(geminiReply).trim()) {
           const modelLabel = hasImage ? "gemini-2.5-flash (vision)" : "gemini-2.5-flash";
-          return res.json({
+          return res.status(200).json({
             success: true,
             reply: geminiReply,
             response: geminiReply,
@@ -1175,7 +1186,7 @@ async function handleGroqChatRequest(req, res) {
     }
 
     const demoReply = `[Groq Demo Response]:\n\nHello! I received your message: "${effectiveMessage}". To enable live Groq inference, please set a valid GROQ_API_KEY in your backend .env file.`;
-    return res.json({
+    return res.status(200).json({
       success: true,
       reply: demoReply,
       response: demoReply,
@@ -1308,7 +1319,7 @@ async function handleGroqChatRequest(req, res) {
 
   if (reply && String(reply).trim()) {
     const resolvedModel = successfulModel || (hasImage ? "llama-4-scout-vision" : "llama-3.3-70b-versatile");
-    return res.json({
+    return res.status(200).json({
       success: true,
       reply,
       response: reply,
@@ -1343,7 +1354,7 @@ async function handleGroqChatRequest(req, res) {
       });
       if (geminiReply && String(geminiReply).trim()) {
         const resolvedModel = hasImage ? "gemini-2.5-flash (vision)" : "llama-3.3-70b-versatile";
-        return res.json({
+        return res.status(200).json({
           success: true,
           reply: geminiReply,
           response: geminiReply,
@@ -1370,7 +1381,7 @@ async function handleGroqChatRequest(req, res) {
     });
   }
 
-  return res.json({
+  return res.status(200).json({
     success: true,
     reply: fallbackText,
     response: fallbackText,
@@ -1383,7 +1394,7 @@ async function handleGroqChatRequest(req, res) {
   });
 }
 
-app.post(["/api/groq-chat", "/api/v1/groq-chat", "/api/hf-chat", "/api/v1/hf-chat"], handleGroqChatRequest);
+app.post(["/api/groq-chat", "/api/v1/groq-chat", "/api/hf-chat", "/api/v1/hf-chat"], asyncHandler(handleGroqChatRequest));
 
 // -------------------------------------------------------------
 // ANNA UNIVERSITY CSE STUDY & EXAM PREP AGENT
@@ -1838,7 +1849,7 @@ async function handleStudyAgentRequest(req, res) {
     }
 
     if (finalResponse && String(finalResponse).trim()) {
-      return res.json({
+      return res.status(200).json({
         success: true,
         mode,
         topic: safeTopic,
@@ -1852,7 +1863,7 @@ async function handleStudyAgentRequest(req, res) {
 
     // High quality mock fallback
     const mockStudyNotes = getMockStudyAgentResponse(mode, safeTopic);
-    return res.json({
+    return res.status(200).json({
       success: true,
       mode,
       topic: safeTopic,
@@ -2287,6 +2298,26 @@ app.use("/api", (req, res) => {
     error: `API endpoint not found: ${req.method} ${req.originalUrl}`
   });
 });
+
+// Serve built frontend static bundle AFTER all /api/* routes (for unified Render/production deployments)
+const FRONTEND_DIST_DIR = path.join(__dirname, "..", "frontend", "dist");
+const FRONTEND_INDEX_FILE = path.join(FRONTEND_DIST_DIR, "index.html");
+
+if (fs.existsSync(FRONTEND_INDEX_FILE)) {
+  app.use(express.static(FRONTEND_DIST_DIR));
+  app.get("*", (req, res) => {
+    return res.sendFile(FRONTEND_INDEX_FILE);
+  });
+} else {
+  app.get("/", (req, res) => {
+    return res.status(200).json({
+      status: "Running",
+      service: "vexa-backend",
+      message: "VEXA Chatbot Backend API",
+      version: "2.1.0"
+    });
+  });
+}
 
 // Global JSON error handler so unhandled middleware errors always return JSON
 app.use((err, req, res, _next) => {
