@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
+import VexaVoiceAgent from "./components/VexaVoiceAgent";
 import { playNeuralTTS, stopAudio, setPreferredVoiceLang } from "./utils/audioService";
 
 import Login from "./components/Login";
@@ -101,9 +102,10 @@ export default function App() {
   const [dailyUsageCount, setDailyUsageCount] = useState(0);
   const [sharedLinks, setSharedLinks] = useState([]);
 
-  // VEXA Tabbed Settings Modal State
+  // VEXA Tabbed Settings Modal & Live Voice Agent States
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState("general");
+  const [isVoiceAgentOpen, setIsVoiceAgentOpen] = useState(false);
 
   const activeUidRef = useRef(null);
   const hydratedUidRef = useRef(null);
@@ -127,6 +129,7 @@ export default function App() {
     setSharedLinks([]);
     setIsSettingsOpen(false);
     setSettingsTab("general");
+    setIsVoiceAgentOpen(false);
     setIsLoading(false);
   };
 
@@ -1005,6 +1008,78 @@ export default function App() {
     setSharedLinks((prev) => prev.filter((l) => l.id !== linkId));
   };
 
+  // Append a completed Live Voice Agent turn (user + AI) to the active chat thread
+  const handleAppendVoiceTurn = (userText, assistantText, meta = {}, explicitConvId = null) => {
+    if (!verifiedUid || !userText?.trim() || !assistantText?.trim()) return null;
+    const requestUid = verifiedUid;
+    incrementDailyUsage(requestUid);
+
+    const nowIso = new Date().toISOString();
+    const userMessage = {
+      id: Date.now().toString(),
+      role: "user",
+      content: userText.trim(),
+      timestamp: nowIso
+    };
+    const aiMessage = {
+      id: (Date.now() + 1).toString(),
+      role: "assistant",
+      content: assistantText,
+      timestamp: nowIso,
+      liveWeb: Boolean(meta.liveWeb),
+      source: meta.source || "voice-agent",
+      model: meta.model || selectedModel
+    };
+
+    let targetConvId = explicitConvId || currentConversationId;
+    const existsInState = targetConvId && conversations.some((c) => c.id === targetConvId);
+
+    if (!targetConvId || !existsInState) {
+      targetConvId = targetConvId || Date.now().toString();
+      setCurrentConversationId(targetConvId);
+
+      const newConv = {
+        id: targetConvId,
+        userId: requestUid,
+        title: userText.trim().length > 30 ? `${userText.trim().slice(0, 30)}...` : userText.trim(),
+        messages: [userMessage, aiMessage],
+        createdAt: nowIso
+      };
+
+      setConversations((prev) => {
+        if (prev.some((c) => c.id === targetConvId)) {
+          return prev.map((c) => {
+            if (c.id !== targetConvId) return c;
+            const updated = {
+              ...c,
+              userId: requestUid,
+              messages: [...c.messages, userMessage, aiMessage]
+            };
+            saveConversationToBackend(updated, requestUid);
+            return updated;
+          });
+        }
+        saveConversationToBackend(newConv, requestUid);
+        return [newConv, ...prev];
+      });
+    } else {
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== targetConvId) return c;
+          const updated = {
+            ...c,
+            userId: requestUid,
+            messages: [...c.messages, userMessage, aiMessage]
+          };
+          saveConversationToBackend(updated, requestUid);
+          return updated;
+        })
+      );
+    }
+
+    return targetConvId;
+  };
+
   if (authLoading) {
     return (
       <div
@@ -1097,6 +1172,22 @@ export default function App() {
         onSelectWorkspace={setActiveWorkspace}
         externalPrompt={externalPrompt}
         onClearExternalPrompt={() => setExternalPrompt(null)}
+        onOpenVoiceAgent={() => setIsVoiceAgentOpen(true)}
+      />
+
+      {/* Full-Screen Hands-Free Live Voice Agent Overlay */}
+      <VexaVoiceAgent
+        key={`voice-${activeUser.uid}`}
+        isOpen={isVoiceAgentOpen}
+        onClose={() => setIsVoiceAgentOpen(false)}
+        userId={activeUser.uid}
+        conversation={activeConversation}
+        selectedModel={selectedModel}
+        customInstructions={memory}
+        gemSystemPrompt={activeGem?.systemPrompt || ""}
+        preferredLanguage={preferredLanguage}
+        voiceSettings={voiceSettings}
+        onAppendVoiceTurn={handleAppendVoiceTurn}
       />
 
       {/* ChatGPT-Style Multi-Tabbed Settings Modal */}

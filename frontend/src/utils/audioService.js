@@ -5,6 +5,7 @@ let currentAudio = null;
 let currentBlobUrl = null;
 let activeMessageId = null;
 let preferredVoiceLang = "en-IN";
+let activeCompletionResolver = null;
 const listeners = new Set();
 
 export function setPreferredVoiceLang(lang) {
@@ -13,6 +14,16 @@ export function setPreferredVoiceLang(lang) {
 
 export function getPreferredVoiceLang() {
   return preferredVoiceLang;
+}
+
+function resolvePendingCompletion(result = { completed: true, interrupted: false }) {
+  if (activeCompletionResolver) {
+    const resolve = activeCompletionResolver;
+    activeCompletionResolver = null;
+    try {
+      resolve(result);
+    } catch (_) {}
+  }
 }
 
 function notifyListeners() {
@@ -47,6 +58,8 @@ export function getActiveSpeakingId() {
 export function stopAudio() {
   if (currentAudio) {
     try {
+      currentAudio.onended = null;
+      currentAudio.onerror = null;
       currentAudio.pause();
       currentAudio.currentTime = 0;
     } catch (_) {}
@@ -64,6 +77,7 @@ export function stopAudio() {
     } catch (_) {}
   }
   activeMessageId = null;
+  resolvePendingCompletion({ completed: false, interrupted: true });
   notifyListeners();
 }
 
@@ -117,9 +131,86 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
   }
 }
 
-function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null) {
+// Plays neural TTS and resolves only when playback finishes (or is interrupted via stopAudio)
+export async function playNeuralTTSUntilEnd(text, lang = "en-IN", messageId = null) {
+  stopAudio();
+
+  if (!text || !text.trim()) {
+    return { completed: true, interrupted: false };
+  }
+
+  activeMessageId = messageId || "global";
+  notifyListeners();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      if (activeCompletionResolver === finish) {
+        activeCompletionResolver = null;
+      }
+      resolve(outcome);
+    };
+
+    activeCompletionResolver = finish;
+
+    (async () => {
+      try {
+        const response = await fetch(`${API_BASE}/api/tts`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, lang })
+        });
+
+        if (settled) return;
+
+        if (!response.ok) {
+          throw new Error(`TTS server returned status ${response.status}`);
+        }
+
+        const audioBlob = await response.blob();
+        if (settled) return;
+
+        if (!audioBlob || audioBlob.size === 0) {
+          throw new Error("Received empty audio response");
+        }
+
+        const blobUrl = URL.createObjectURL(audioBlob);
+        currentBlobUrl = blobUrl;
+
+        const audio = new Audio(blobUrl);
+        currentAudio = audio;
+
+        audio.onplay = () => notifyListeners();
+        audio.onended = () => {
+          finish({ completed: true, interrupted: false });
+          stopAudio();
+        };
+        audio.onerror = () => {
+          if (settled) return;
+          fallbackSpeechSynthesis(text, lang, messageId, () => {
+            finish({ completed: true, interrupted: false });
+          });
+        };
+
+        await audio.play();
+        notifyListeners();
+      } catch (err) {
+        if (settled) return;
+        console.warn("Neural TTS fallback to browser speechSynthesis:", err.message);
+        fallbackSpeechSynthesis(text, lang, messageId, () => {
+          finish({ completed: true, interrupted: false });
+        });
+      }
+    })();
+  });
+}
+
+function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone = null) {
   if (!window.speechSynthesis) {
     stopAudio();
+    onDone?.();
     return;
   }
 
@@ -128,14 +219,26 @@ function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null) {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .trim();
 
+  if (!cleanText) {
+    stopAudio();
+    onDone?.();
+    return;
+  }
+
   const utterance = new SpeechSynthesisUtterance(cleanText);
   const hasTamil = /[\u0B80-\u0BFF]/.test(cleanText);
   utterance.lang = hasTamil || (lang && lang.startsWith("ta")) ? "ta-IN" : "en-IN";
 
   activeMessageId = messageId || "global";
   utterance.onstart = () => notifyListeners();
-  utterance.onend = () => stopAudio();
-  utterance.onerror = () => stopAudio();
+  utterance.onend = () => {
+    onDone?.();
+    stopAudio();
+  };
+  utterance.onerror = () => {
+    onDone?.();
+    stopAudio();
+  };
 
   window.speechSynthesis.speak(utterance);
 }

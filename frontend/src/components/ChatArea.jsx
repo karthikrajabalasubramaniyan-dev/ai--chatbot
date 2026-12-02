@@ -32,7 +32,8 @@ export default function ChatArea({
   activeWorkspace = "general",
   onSelectWorkspace,
   externalPrompt,
-  onClearExternalPrompt
+  onClearExternalPrompt,
+  onOpenVoiceAgent
 }) {
   const [input, setInput] = useState("");
   const [voiceStatus, setVoiceStatus] = useState("idle");
@@ -700,15 +701,37 @@ export default function ChatArea({
                 {voiceStatus === "listening" ? <MicOff size={15} /> : <Mic size={15} />}
               </button>
 
-              {/* Emerald Circular Send Button */}
-              <button
-                className={`command-send-btn ${input.trim() || selectedFile ? "active" : ""} ${appMode === "study" ? "study-send" : ""}`}
-                onClick={handleSend}
-                disabled={(!input.trim() && !selectedFile) || isLoading || voiceStatus === "processing" || isParsing}
-                title={appMode === "study" ? "Generate Exam Material" : "Send message"}
-              >
-                {appMode === "study" ? <GraduationCap size={16} /> : <Send size={15} />}
-              </button>
+              {/* Emerald Circular Send Button or ChatGPT-Style Voice Waveform Button */}
+              {input.trim() || selectedFile ? (
+                <button
+                  className={`command-send-btn active ${appMode === "study" ? "study-send" : ""}`}
+                  onClick={handleSend}
+                  disabled={isLoading || voiceStatus === "processing" || isParsing}
+                  title={appMode === "study" ? "Generate Exam Material" : "Send message"}
+                >
+                  {appMode === "study" ? <GraduationCap size={16} /> : <Send size={15} />}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="command-voice-wave-btn"
+                  onClick={() => {
+                    stopAudio();
+                    onOpenVoiceAgent?.();
+                  }}
+                  disabled={isLoading || voiceStatus === "listening" || voiceStatus === "processing"}
+                  title="VEXA Live Voice (Hands-Free Mode)"
+                  aria-label="VEXA Live Voice"
+                >
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <line x1="4" y1="9" x2="4" y2="15" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                    <line x1="8" y1="6" x2="8" y2="18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                    <line x1="12" y1="3.5" x2="12" y2="20.5" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                    <line x1="16" y1="6" x2="16" y2="18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                    <line x1="20" y1="9" x2="20" y2="15" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                  </svg>
+                </button>
+              )}
             </div>
           </div>
         </div>
