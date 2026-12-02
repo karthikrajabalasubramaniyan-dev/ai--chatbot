@@ -4,6 +4,7 @@ import ChatArea from "./components/ChatArea";
 import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
 import VexaVoiceAgent from "./components/VexaVoiceAgent";
 import { playNeuralTTS, stopAudio, setPreferredVoiceLang, setPreferredSpeechRate } from "./utils/audioService";
+import { API_BASE } from "./utils/apiConfig";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -31,7 +32,6 @@ function isUserVerified(currentUser) {
   );
 }
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 const BACKEND_URL = `${API_BASE}/api/v1/chat`;
 const GROQ_CHAT_URL = `${API_BASE}/api/groq-chat`;
 const STUDY_AGENT_URL = `${API_BASE}/api/study-agent`;

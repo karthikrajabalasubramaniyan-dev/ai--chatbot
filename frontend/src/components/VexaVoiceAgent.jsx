@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Mic, MicOff, X, Globe, Sparkles } from "lucide-react";
 import { playNeuralTTSUntilEnd, stopAudio } from "../utils/audioService";
-
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
+import { API_BASE } from "../utils/apiConfig";
 
 const SILENCE_DURATION_MS = 1600;
 const SPEECH_RMS_THRESHOLD = 0.015;
@@ -10,6 +9,7 @@ const BARGE_IN_RMS_THRESHOLD = 0.048;
 const BARGE_IN_GRACE_MS = 450;
 const BARGE_IN_CONSECUTIVE_FRAMES = 3;
 const MAX_RECORDING_MS = 30000;
+const TRANSCRIBE_TIMEOUT_MS = 10000;
 
 function formatModelBadge(model) {
   switch (model) {
@@ -34,6 +34,12 @@ function formatLanguageBadge(lang) {
   return "Auto / Tanglish / Tamil";
 }
 
+function isLocalHostname() {
+  if (typeof window === "undefined") return true;
+  const h = window.location.hostname;
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+}
+
 export default function VexaVoiceAgent({
   isOpen,
   onClose,
@@ -43,7 +49,7 @@ export default function VexaVoiceAgent({
   customInstructions,
   gemSystemPrompt = "",
   preferredLanguage = "auto",
-  voiceSettings = { voice: "ta-IN" },
+  voiceSettings = { voice: "ta-IN", speed: 1.0, bargeIn: true },
   onAppendVoiceTurn
 }) {
   // States: "listening" | "transcribing" | "thinking" | "speaking" | "muted" | "error"
@@ -52,7 +58,7 @@ export default function VexaVoiceAgent({
   const [audioLevel, setAudioLevel] = useState(0);
   const [userCaption, setUserCaption] = useState("");
   const [aiCaption, setAiCaption] = useState("");
-  const [errorText, setErrorText] = useState("");
+  const [statusNotice, setStatusNotice] = useState("");
 
   // Refs for clean async lifecycle without stale closures
   const isActiveRef = useRef(false);
@@ -62,9 +68,12 @@ export default function VexaVoiceAgent({
   const audioCtxRef = useRef(null);
   const analyserRef = useRef(null);
   const mediaRecorderRef = useRef(null);
+  const speechRecRef = useRef(null);
+  const browserTranscriptRef = useRef("");
   const audioChunksRef = useRef([]);
   const rafIdRef = useRef(null);
   const bargeInRafRef = useRef(null);
+  const retryTimerRef = useRef(null);
   const discardRecordingRef = useRef(false);
   const speechDetectedRef = useRef(false);
   const lastSpeechAtRef = useRef(0);
@@ -77,7 +86,6 @@ export default function VexaVoiceAgent({
     setAgentState(next);
   };
 
-  // Sync conversation history when modal opens
   useEffect(() => {
     if (isOpen) {
       activeSessionIdRef.current = conversation?.id || null;
@@ -88,24 +96,92 @@ export default function VexaVoiceAgent({
     }
   }, [isOpen, conversation?.id]);
 
-  const stopVadAndRecorder = useCallback((discard = true) => {
-    if (rafIdRef.current) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    if (bargeInRafRef.current) {
-      cancelAnimationFrame(bargeInRafRef.current);
-      bargeInRafRef.current = null;
-    }
-    discardRecordingRef.current = discard;
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+  const stopBrowserSpeechRecognition = useCallback(() => {
+    if (speechRecRef.current) {
       try {
-        mediaRecorderRef.current.stop();
+        speechRecRef.current.onresult = null;
+        speechRecRef.current.onerror = null;
+        speechRecRef.current.onend = null;
+        speechRecRef.current.stop();
       } catch (_) { }
+      speechRecRef.current = null;
     }
-    mediaRecorderRef.current = null;
-    setAudioLevel(0);
   }, []);
+
+  const startBrowserSpeechRecognition = useCallback(() => {
+    stopBrowserSpeechRecognition();
+    browserTranscriptRef.current = "";
+
+    const SpeechRecognitionCtor =
+      typeof window !== "undefined" &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+    if (!SpeechRecognitionCtor) return;
+
+    try {
+      const rec = new SpeechRecognitionCtor();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = preferredLanguage === "tamil" ? "ta-IN" : "en-IN";
+
+      let finalized = "";
+      rec.onresult = (event) => {
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i]?.[0]?.transcript || "";
+          if (event.results[i].isFinal) {
+            finalized = `${finalized} ${piece}`.trim();
+          } else {
+            interim = `${interim} ${piece}`.trim();
+          }
+        }
+        const combined = `${finalized} ${interim}`.trim();
+        if (combined) {
+          browserTranscriptRef.current = combined;
+        }
+      };
+
+      rec.onerror = () => {
+        // Silently ignore (e.g. no-speech / audio-capture on mobile) so MediaRecorder continues unaffected
+      };
+
+      rec.onend = () => {
+        speechRecRef.current = null;
+      };
+
+      rec.start();
+      speechRecRef.current = rec;
+    } catch (_) {
+      speechRecRef.current = null;
+    }
+  }, [preferredLanguage, stopBrowserSpeechRecognition]);
+
+  const stopVadAndRecorder = useCallback(
+    (discard = true) => {
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      if (bargeInRafRef.current) {
+        cancelAnimationFrame(bargeInRafRef.current);
+        bargeInRafRef.current = null;
+      }
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      stopBrowserSpeechRecognition();
+      discardRecordingRef.current = discard;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch (_) { }
+      }
+      mediaRecorderRef.current = null;
+      setAudioLevel(0);
+    },
+    [stopBrowserSpeechRecognition]
+  );
 
   const teardownAllAudioResources = useCallback(() => {
     isActiveRef.current = false;
@@ -164,50 +240,104 @@ export default function VexaVoiceAgent({
     }
   }, []);
 
+  /**
+   * Calls backend fetch with automatic same-origin fallback in production
+   * if a configured remote VITE_API_URL is unreachable ("Failed to fetch").
+   */
+  const fetchWithOriginFallback = useCallback(async (path, init) => {
+    const primaryUrl = `${API_BASE}${path}`;
+    try {
+      return await fetch(primaryUrl, init);
+    } catch (err) {
+      const sameOrigin =
+        typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
+      if (!isLocalHostname() && sameOrigin && sameOrigin !== API_BASE) {
+        return await fetch(`${sameOrigin}${path}`, init);
+      }
+      throw err;
+    }
+  }, []);
+
+  const scheduleAutoRetryToListen = useCallback((noticeMsg = "") => {
+    if (!isActiveRef.current || isMutedRef.current) return;
+    if (noticeMsg) setStatusNotice(noticeMsg);
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = setTimeout(() => {
+      if (isActiveRef.current && !isMutedRef.current) {
+        setStatusNotice("");
+        startListeningCycle();
+      }
+    }, 1200);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const transcribeWithFallback = useCallback(
+    async (audioBlob, browserFallbackText) => {
+      const buildFormData = () => {
+        const fd = new FormData();
+        fd.append("file", audioBlob, "voice-turn.webm");
+        if (preferredLanguage === "tamil") {
+          fd.append("language", "ta-IN");
+        } else if (preferredLanguage === "english") {
+          fd.append("language", "en-US");
+        }
+        if (userId) {
+          fd.append("userId", userId);
+        }
+        return fd;
+      };
+
+      const headers = userId ? { "X-User-Id": userId } : undefined;
+
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
+
+        const sttRes = await fetchWithOriginFallback("/api/transcribe", {
+          method: "POST",
+          headers,
+          body: buildFormData(),
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        if (sttRes.ok) {
+          const sttData = await sttRes.json().catch(() => ({}));
+          const backendText = (sttData?.text || "").trim();
+          if (backendText) {
+            return backendText;
+          }
+        }
+      } catch (err) {
+        console.warn("Backend /api/transcribe fallback triggered:", err?.message);
+      }
+
+      // Automatic Web Speech Recognition fallback when backend transcribe fails or returns empty
+      return (browserFallbackText || "").trim();
+    },
+    [fetchWithOriginFallback, preferredLanguage, userId]
+  );
+
   const processRecordedTurn = useCallback(
-    async (audioBlob) => {
+    async (audioBlob, browserFallbackText = "") => {
       if (!isActiveRef.current || isMutedRef.current) return;
 
-      if (!audioBlob || audioBlob.size < 1200) {
+      if ((!audioBlob || audioBlob.size < 1000) && !browserFallbackText.trim()) {
         startListeningCycle();
         return;
       }
 
       updateState("transcribing");
-      setErrorText("");
+      setStatusNotice("");
 
       try {
-        const formData = new FormData();
-        formData.append("file", audioBlob, "voice-turn.webm");
-        if (preferredLanguage === "tamil") {
-          formData.append("language", "ta-IN");
-        } else if (preferredLanguage === "english") {
-          formData.append("language", "en-US");
-        }
-        if (userId) {
-          formData.append("userId", userId);
-        }
-
-        const sttRes = await fetch(`${API_BASE}/api/transcribe`, {
-          method: "POST",
-          headers: userId ? { "X-User-Id": userId } : undefined,
-          body: formData
-        });
+        const transcript = await transcribeWithFallback(audioBlob, browserFallbackText);
 
         if (!isActiveRef.current) return;
 
-        if (!sttRes.ok) {
-          throw new Error(`Transcription failed (HTTP ${sttRes.status})`);
-        }
-
-        const sttData = await sttRes.json();
-        const transcript = (sttData?.text || "").trim();
-
         if (!transcript) {
-          // Empty audio / noise -> return smoothly to listening
-          if (isActiveRef.current && !isMutedRef.current) {
-            startListeningCycle();
-          }
+          // Neither Whisper nor Web Speech captured words -> gracefully auto-retry back to Listening...
+          scheduleAutoRetryToListen("Didn't catch that — listening again...");
           return;
         }
 
@@ -215,14 +345,11 @@ export default function VexaVoiceAgent({
         setAiCaption("");
         updateState("thinking");
 
-        // Route inference (Groq 70B / GPT-OSS via /api/groq-chat, or /api/v1/chat for others)
         const isGroq =
           selectedModel === "groq" ||
           selectedModel === "groq-oss" ||
           selectedModel === "hf";
-        const endpoint = isGroq
-          ? `${API_BASE}/api/groq-chat`
-          : `${API_BASE}/api/v1/chat`;
+        const endpointPath = isGroq ? "/api/groq-chat" : "/api/v1/chat";
 
         const groqModelParam =
           selectedModel === "groq-oss"
@@ -231,7 +358,7 @@ export default function VexaVoiceAgent({
 
         const recentHistory = sessionTurnHistoryRef.current.slice(-16);
 
-        const chatRes = await fetch(endpoint, {
+        const chatRes = await fetchWithOriginFallback(endpointPath, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -256,13 +383,12 @@ export default function VexaVoiceAgent({
 
         const chatData = await chatRes.json().catch(() => ({}));
         if (!chatRes.ok || !chatData?.response) {
-          throw new Error(chatData?.error || "Failed to generate voice response.");
+          throw new Error(chatData?.error || "Could not reach VEXA response service.");
         }
 
         const replyText = chatData.response;
         setAiCaption(replyText);
 
-        // Append both turns to active chat thread
         const savedConvId = onAppendVoiceTurn?.(
           transcript,
           replyText,
@@ -293,7 +419,6 @@ export default function VexaVoiceAgent({
             ? "ta-IN"
             : voiceSettings?.voice || "ta-IN";
 
-        // Hands-Free Voice Barge-In monitor while VEXA is speaking
         const bargeInEnabled = voiceSettings?.bargeIn !== false;
         if (bargeInEnabled && analyserRef.current) {
           const analyser = analyserRef.current;
@@ -351,7 +476,6 @@ export default function VexaVoiceAgent({
           bargeInRafRef.current = null;
         }
 
-        // Once TTS finishes naturally, loop back to Listening for hands-free conversation
         if (
           isActiveRef.current &&
           !isMutedRef.current &&
@@ -362,15 +486,8 @@ export default function VexaVoiceAgent({
         }
       } catch (err) {
         if (!isActiveRef.current) return;
-        console.error("Live Voice Agent turn error:", err);
-        setErrorText(err.message || "Voice turn error. Listening again...");
-        updateState("error");
-        setTimeout(() => {
-          if (isActiveRef.current && !isMutedRef.current) {
-            setErrorText("");
-            startListeningCycle();
-          }
-        }, 2000);
+        console.warn("Voice turn transient issue, auto-retrying:", err?.message);
+        scheduleAutoRetryToListen("Connection hiccup — listening again...");
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -381,7 +498,10 @@ export default function VexaVoiceAgent({
       gemSystemPrompt,
       preferredLanguage,
       voiceSettings,
-      onAppendVoiceTurn
+      onAppendVoiceTurn,
+      fetchWithOriginFallback,
+      transcribeWithFallback,
+      scheduleAutoRetryToListen
     ]
   );
 
@@ -390,11 +510,13 @@ export default function VexaVoiceAgent({
 
     stopVadAndRecorder(true);
     updateState("listening");
-    setErrorText("");
+    setStatusNotice("");
 
     try {
       await ensureMicAndAnalyser();
       if (!isActiveRef.current || isMutedRef.current) return;
+
+      startBrowserSpeechRecognition();
 
       const stream = mediaStreamRef.current;
       const mimeOptions = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
@@ -422,11 +544,14 @@ export default function VexaVoiceAgent({
         }
         setAudioLevel(0);
 
+        const capturedFallbackText = browserTranscriptRef.current.trim();
+        stopBrowserSpeechRecognition();
+
         const shouldDiscard =
           discardRecordingRef.current ||
           !isActiveRef.current ||
           isMutedRef.current ||
-          !speechDetectedRef.current;
+          (!speechDetectedRef.current && !capturedFallbackText);
 
         if (shouldDiscard) {
           audioChunksRef.current = [];
@@ -437,13 +562,12 @@ export default function VexaVoiceAgent({
           type: supportedMime || "audio/webm"
         });
         audioChunksRef.current = [];
-        processRecordedTurn(blob);
+        processRecordedTurn(blob, capturedFallbackText);
       };
 
       mediaRecorderRef.current = recorder;
       recorder.start(200);
 
-      // Web Audio VAD silence monitor loop
       const analyser = analyserRef.current;
       const bufferLen = analyser.fftSize;
       const dataArray = new Uint8Array(bufferLen);
@@ -468,9 +592,14 @@ export default function VexaVoiceAgent({
         setAudioLevel(scaledLevel);
 
         const now = performance.now();
-        if (rms > SPEECH_RMS_THRESHOLD) {
-          speechDetectedRef.current = true;
-          lastSpeechAtRef.current = now;
+        if (rms > SPEECH_RMS_THRESHOLD || browserTranscriptRef.current.trim().length > 0) {
+          if (rms > SPEECH_RMS_THRESHOLD) {
+            speechDetectedRef.current = true;
+            lastSpeechAtRef.current = now;
+          } else if (!speechDetectedRef.current && browserTranscriptRef.current.trim().length > 0) {
+            speechDetectedRef.current = true;
+            lastSpeechAtRef.current = now;
+          }
         }
 
         const elapsedSinceSpeech = now - lastSpeechAtRef.current;
@@ -492,12 +621,17 @@ export default function VexaVoiceAgent({
       rafIdRef.current = requestAnimationFrame(monitorAudio);
     } catch (err) {
       console.error("Voice Agent mic init failed:", err);
-      setErrorText(err.message || "Microphone access denied or unavailable.");
+      setStatusNotice(err.message || "Microphone access denied or unavailable.");
       updateState("error");
     }
-  }, [ensureMicAndAnalyser, processRecordedTurn, stopVadAndRecorder]);
+  }, [
+    ensureMicAndAnalyser,
+    processRecordedTurn,
+    startBrowserSpeechRecognition,
+    stopBrowserSpeechRecognition,
+    stopVadAndRecorder
+  ]);
 
-  // Mount/Open & Cleanup lifecycle
   useEffect(() => {
     if (!isOpen) {
       teardownAllAudioResources();
@@ -509,7 +643,7 @@ export default function VexaVoiceAgent({
     setIsMuted(false);
     setUserCaption("");
     setAiCaption("");
-    setErrorText("");
+    setStatusNotice("");
     startListeningCycle();
 
     return () => {
@@ -531,7 +665,6 @@ export default function VexaVoiceAgent({
     }
   };
 
-  // Tap-to-Interrupt when speaking, Tap-to-Send during listening, or unmute when muted
   const handleOrbTap = () => {
     if (agentStateRef.current === "speaking") {
       stopAudio();
@@ -541,12 +674,14 @@ export default function VexaVoiceAgent({
     } else if (agentStateRef.current === "muted") {
       handleToggleMute();
     } else if (agentStateRef.current === "listening") {
-      // Allow tapping the orb anytime during Listening... to immediately stop & send audio
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         speechDetectedRef.current = true;
         discardRecordingRef.current = false;
         mediaRecorderRef.current.stop();
       }
+    } else if (agentStateRef.current === "error") {
+      setStatusNotice("");
+      startListeningCycle();
     }
   };
 
@@ -568,7 +703,7 @@ export default function VexaVoiceAgent({
             ? "Speaking..."
             : agentState === "muted"
               ? "Microphone Muted"
-              : "Audio Error";
+              : "Microphone Unavailable";
 
   const orbScale =
     agentState === "listening"
@@ -631,7 +766,7 @@ export default function VexaVoiceAgent({
         <div className="vexa-voice-status-text">{statusLabel}</div>
 
         {agentState === "speaking" && (
-          <div className="vexa-voice-interrupt-hint">Tap orb to interrupt</div>
+          <div className="vexa-voice-interrupt-hint">Tap orb or speak to interrupt</div>
         )}
         {agentState === "listening" && (
           <div className="vexa-voice-interrupt-hint">Tap orb anytime to send now</div>
@@ -639,8 +774,10 @@ export default function VexaVoiceAgent({
 
         {/* Live Captions */}
         <div className="vexa-voice-captions">
-          {errorText ? (
-            <p className="vexa-caption-error">{errorText}</p>
+          {statusNotice ? (
+            <p className={agentState === "error" ? "vexa-caption-error" : "vexa-caption-placeholder"}>
+              {statusNotice}
+            </p>
           ) : (
             <>
               {userCaption && (

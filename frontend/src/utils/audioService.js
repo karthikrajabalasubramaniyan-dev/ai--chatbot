@@ -1,5 +1,5 @@
 // Audio service for natural neural TTS playback, autoplay unlock, and speechSynthesis fallback
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
+import { API_BASE } from "./apiConfig";
 
 // Tiny 1-sample silent WAV used to unlock HTML5 Audio during a user gesture
 const SILENT_WAV_DATA_URI =
@@ -55,17 +55,17 @@ export function unlockAudioPlayback() {
             unlockedAudioEl.pause();
             unlockedAudioEl.currentTime = 0;
             unlockedAudioEl.muted = false;
-          } catch (_) {}
+          } catch (_) { }
         })
         .catch(() => {
           try {
             unlockedAudioEl.muted = false;
-          } catch (_) {}
+          } catch (_) { }
         });
     } else {
       unlockedAudioEl.muted = false;
     }
-  } catch (_) {}
+  } catch (_) { }
 
   try {
     const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
@@ -74,7 +74,7 @@ export function unlockAudioPlayback() {
         unlockedAudioCtx = new AudioContextCtor();
       }
       if (unlockedAudioCtx.state === "suspended") {
-        unlockedAudioCtx.resume().catch(() => {});
+        unlockedAudioCtx.resume().catch(() => { });
       }
       const buffer = unlockedAudioCtx.createBuffer(1, 1, 22050);
       const source = unlockedAudioCtx.createBufferSource();
@@ -82,7 +82,7 @@ export function unlockAudioPlayback() {
       source.connect(unlockedAudioCtx.destination);
       source.start(0);
     }
-  } catch (_) {}
+  } catch (_) { }
 
   try {
     if (window.speechSynthesis) {
@@ -92,7 +92,7 @@ export function unlockAudioPlayback() {
       primer.rate = 10;
       window.speechSynthesis.speak(primer);
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function clearTimers() {
@@ -112,7 +112,7 @@ function resolvePendingCompletion(result = { completed: true, interrupted: false
     activeCompletionResolver = null;
     try {
       resolve(result);
-    } catch (_) {}
+    } catch (_) { }
   }
 }
 
@@ -131,7 +131,7 @@ export function subscribeAudioState(fn) {
   listeners.add(fn);
   try {
     fn(isAudioSpeaking(), activeMessageId);
-  } catch (_) {}
+  } catch (_) { }
   return () => listeners.delete(fn);
 }
 
@@ -154,19 +154,19 @@ export function stopAudio() {
       currentAudio.onerror = null;
       currentAudio.pause();
       currentAudio.currentTime = 0;
-    } catch (_) {}
+    } catch (_) { }
     currentAudio = null;
   }
   if (currentBlobUrl) {
     try {
       URL.revokeObjectURL(currentBlobUrl);
-    } catch (_) {}
+    } catch (_) { }
     currentBlobUrl = null;
   }
   if (window.speechSynthesis) {
     try {
       window.speechSynthesis.cancel();
-    } catch (_) {}
+    } catch (_) { }
   }
   activeMessageId = null;
   resolvePendingCompletion({ completed: false, interrupted: true });
@@ -410,7 +410,7 @@ function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone 
 
   try {
     window.speechSynthesis.cancel();
-  } catch (_) {}
+  } catch (_) { }
 
   const utterance = new SpeechSynthesisUtterance(spokenText);
   const hasTamil = /[\u0B80-\u0BFF]/.test(spokenText);
@@ -429,7 +429,7 @@ function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone 
     if (matchedVoice) {
       utterance.voice = matchedVoice;
     }
-  } catch (_) {}
+  } catch (_) { }
 
   activeMessageId = messageId || "global";
   utterance.onstart = () => notifyListeners();
@@ -443,7 +443,7 @@ function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone 
         window.speechSynthesis.pause();
         window.speechSynthesis.resume();
       }
-    } catch (_) {}
+    } catch (_) { }
   }, 10000);
 
   // Safety max-duration timer so the voice loop NEVER freezes if browser drops onend

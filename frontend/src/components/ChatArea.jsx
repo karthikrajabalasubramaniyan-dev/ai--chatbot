@@ -7,8 +7,7 @@ import {
 import MessageItem from "./MessageItem";
 import TypingIndicator from "./TypingIndicator";
 import { stopAudio, subscribeAudioState, unlockAudioPlayback } from "../utils/audioService";
-
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
+import { API_BASE } from "../utils/apiConfig";
 
 const STUDY_QUICK_CHIPS = [
   "CN: TCP vs UDP",

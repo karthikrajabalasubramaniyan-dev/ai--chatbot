@@ -13,8 +13,7 @@ import {
   sendEmailVerification,
   reload
 } from "../firebase";
-
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
+import { API_BASE } from "../utils/apiConfig";
 
 const TRUSTED_OAUTH_PROVIDERS = ["google.com", "microsoft.com", "github.com"];
 
@@ -190,7 +189,7 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
         if (!domainCheckRes.ok || !domainData.valid) {
           setStatusMessage(
             domainData.error ||
-              "Could not verify this email domain. Please use a valid, original email address.",
+            "Could not verify this email domain. Please use a valid, original email address.",
             true
           );
           return;
