@@ -729,23 +729,10 @@ export default function ChatArea({
 
       <style dangerouslySetInnerHTML={{
         __html: `
-        .chat-area {
-          display: flex;
-          flex-direction: column;
-          flex-grow: 1;
-          width: 100%;
-          max-width: 100%;
-          min-width: 0;
-          height: 100%;
-          position: relative;
-          background: var(--bg-app);
-          overflow: hidden;
-          box-sizing: border-box;
-        }
-        
         .chat-header {
           height: 60px;
           min-height: 60px;
+          flex-shrink: 0;
           display: flex;
           align-items: center;
           justify-content: space-between;
@@ -1025,17 +1012,6 @@ export default function ChatArea({
           flex-shrink: 0;
         }
 
-        .chat-input-container {
-          padding: 0 1.25rem 1.35rem;
-          width: 100%;
-          max-width: 780px;
-          margin: 0 auto;
-          display: flex;
-          flex-direction: column;
-          gap: 8px;
-          box-sizing: border-box;
-        }
-
         .stop-speaking-bar {
           display: flex;
           justify-content: center;
@@ -1268,9 +1244,6 @@ export default function ChatArea({
             font-size: 0.9rem;
             margin-bottom: 0;
           }
-          .chat-input-container {
-            padding: 0 0.75rem 0.75rem;
-          }
         }
 
         @media (max-width: 480px) {
@@ -1340,28 +1313,6 @@ export default function ChatArea({
             font-size: 0.72rem;
             padding: 4px 10px;
             margin-bottom: 1rem;
-          }
-          .command-palette-card {
-            padding: 10px 10px 8px;
-            border-radius: 14px;
-          }
-          .command-textarea {
-            font-size: 0.88rem;
-          }
-          .command-pill-btn, .command-pill-model {
-            padding: 3px 6px;
-            font-size: 0.72rem;
-          }
-          .command-icon-btn, .command-send-btn {
-            width: 30px;
-            height: 30px;
-          }
-          .chat-input-container {
-            padding: 0 0.5rem 0.5rem;
-            gap: 4px;
-          }
-          .input-disclaimer {
-            font-size: 0.68rem;
           }
           .attachment-preview {
             padding: 6px 10px;
