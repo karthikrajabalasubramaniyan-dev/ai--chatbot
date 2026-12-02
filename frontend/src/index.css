@@ -3400,6 +3400,43 @@ body.light-mode .markdown-content tbody tr:hover td {
   font-weight: 500;
 }
 
+.vexa-voice-speaking-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: -8px;
+}
+
+.vexa-voice-speaking-meta .vexa-voice-interrupt-hint {
+  margin-top: 0;
+}
+
+.vexa-voice-speaker-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.vexa-voice-speaker-badge:hover {
+  background: rgba(16, 185, 129, 0.2);
+}
+
+.vexa-voice-speaker-badge.is-blocked {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
 .vexa-voice-captions {
   max-width: 600px;
   width: 100%;

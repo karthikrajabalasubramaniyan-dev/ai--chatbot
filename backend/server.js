@@ -2026,9 +2026,141 @@ function cleanTextForSpeech(text) {
     .trim();
 }
 
-// POST /api/tts: Natural Neural Voice Output (Edge TTS)
+function splitTtsTextIntoChunks(text, maxLen = 180) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  const chunks = [];
+  let current = "";
+
+  for (const word of words) {
+    if (word.length > maxLen) {
+      if (current) {
+        chunks.push(current);
+        current = "";
+      }
+      for (let i = 0; i < word.length; i += maxLen) {
+        chunks.push(word.slice(i, i + maxLen));
+      }
+      continue;
+    }
+
+    const candidate = current ? `${current} ${word}` : word;
+    if (candidate.length <= maxLen) {
+      current = candidate;
+    } else {
+      if (current) chunks.push(current);
+      current = word;
+    }
+  }
+
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 4500) {
+  if (!MsEdgeTTS) {
+    const edgeTts = require("msedge-tts");
+    MsEdgeTTS = edgeTts.MsEdgeTTS;
+    OUTPUT_FORMAT = edgeTts.OUTPUT_FORMAT;
+  }
+
+  const tts = new MsEdgeTTS();
+  await Promise.race([
+    tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("EdgeTTS metadata timeout")), timeoutMs)
+    )
+  ]);
+
+  const { audioStream } = tts.toStream(speakText);
+
+  return await new Promise((resolve, reject) => {
+    const chunks = [];
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        audioStream.destroy?.();
+      } catch (_) {}
+      reject(new Error("EdgeTTS stream timeout"));
+    }, timeoutMs);
+
+    audioStream.on("data", (chunk) => {
+      if (chunk && chunk.length > 0) {
+        chunks.push(Buffer.from(chunk));
+      }
+    });
+
+    audioStream.on("end", () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const buf = Buffer.concat(chunks);
+      if (buf.length === 0) {
+        return reject(new Error("EdgeTTS returned 0 audio bytes"));
+      }
+      resolve(buf);
+    });
+
+    audioStream.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+async function synthesizeGoogleTtsBuffer(speakText, targetLang = "en") {
+  const tl = targetLang === "ta" ? "ta" : "en";
+  const textForGoogle = speakText.length > 1800 ? speakText.slice(0, 1800) : speakText;
+  const chunks = splitTtsTextIntoChunks(textForGoogle, 180);
+  if (chunks.length === 0) {
+    throw new Error("No TTS chunks to synthesize");
+  }
+
+  const audioBuffers = [];
+  for (const chunk of chunks) {
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(chunk)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const gRes = await fetch(ttsUrl, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          "Referer": "https://translate.google.com/"
+        },
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+
+      if (!gRes.ok) {
+        throw new Error(`Google TTS HTTP ${gRes.status}`);
+      }
+
+      const arrBuf = await gRes.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      if (buf.length > 0) {
+        audioBuffers.push(buf);
+      }
+    } catch (err) {
+      clearTimeout(timer);
+      throw err;
+    }
+  }
+
+  const combined = Buffer.concat(audioBuffers);
+  if (combined.length === 0) {
+    throw new Error("Google TTS returned 0 audio bytes");
+  }
+  return combined;
+}
+
+// POST /api/tts: Natural Neural Voice Output (Edge TTS with Google TTS MP3 fallback)
 app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
-  const { text, lang } = req.body;
+  const { text, lang } = req.body || {};
 
   if (!text || !text.trim()) {
     return res.status(400).json({ error: "Text is required for TTS synthesis" });
@@ -2043,42 +2175,43 @@ app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
   const hasTamil = /[\u0B80-\u0BFF]/.test(cleanedText);
   const isTamil = hasTamil || (lang && (lang.startsWith("ta") || lang.toLowerCase().includes("tamil")));
 
-  // Voice Selection: Tamil -> ta-IN-PallaviNeural, English (India) -> en-IN-PrabhatNeural or en-IN-NeerjaNeural
-  const voice = isTamil ? "ta-IN-PallaviNeural" : "en-IN-PrabhatNeural";
+  // Voice Selection: Tamil -> ta-IN-PallaviNeural, English (India) -> en-IN-NeerjaNeural
+  const voice = isTamil ? "ta-IN-PallaviNeural" : "en-IN-NeerjaNeural";
+  const speakText = cleanedText.length > 4000 ? cleanedText.slice(0, 4000) + "..." : cleanedText;
+
+  let mp3Buffer = null;
+  let edgeError = null;
 
   try {
-    if (!MsEdgeTTS) {
-      const edgeTts = require("msedge-tts");
-      MsEdgeTTS = edgeTts.MsEdgeTTS;
-      OUTPUT_FORMAT = edgeTts.OUTPUT_FORMAT;
-    }
-
-    const tts = new MsEdgeTTS();
-    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-
-    // Limit text to 4000 characters to keep synthesis snappy and responsive
-    const speakText = cleanedText.length > 4000 ? cleanedText.slice(0, 4000) + "..." : cleanedText;
-
-    const { audioStream } = tts.toStream(speakText);
-
-    res.setHeader("Content-Type", "audio/mpeg");
-    res.setHeader("Accept-Ranges", "bytes");
-    res.setHeader("Cache-Control", "no-cache");
-
-    audioStream.on("error", (streamErr) => {
-      console.error("MsEdgeTTS stream error:", streamErr);
-      if (!res.headersSent) {
-        res.status(500).json({ error: "TTS audio streaming failed", details: streamErr.message });
-      }
-    });
-
-    audioStream.pipe(res);
+    mp3Buffer = await synthesizeEdgeTtsBuffer(speakText, voice, 4500);
   } catch (err) {
-    console.error("MsEdgeTTS synthesis error:", err);
-    if (!res.headersSent) {
-      res.status(500).json({ error: "TTS generation failed", details: err.message });
+    edgeError = err;
+    console.warn(`EdgeTTS (${voice}) failed/empty, falling back to Google TTS MP3:`, err?.message || err);
+  }
+
+  if (!mp3Buffer || mp3Buffer.length === 0) {
+    try {
+      mp3Buffer = await synthesizeGoogleTtsBuffer(speakText, isTamil ? "ta" : "en");
+    } catch (googleErr) {
+      console.error(
+        "Both EdgeTTS and Google TTS failed:",
+        edgeError?.message || "EdgeTTS error",
+        "|",
+        googleErr?.message || googleErr
+      );
+      return res.status(502).json({
+        success: false,
+        error: "TTS generation failed across both EdgeTTS and Google TTS",
+        details: googleErr?.message || edgeError?.message || "Unknown TTS error"
+      });
     }
   }
+
+  res.setHeader("Content-Type", "audio/mpeg");
+  res.setHeader("Content-Length", mp3Buffer.length);
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("Cache-Control", "no-cache");
+  return res.status(200).send(mp3Buffer);
 });
 
 // POST /api/transcribe: Groq Whisper STT (whisper-large-v3-turbo) with Gemini fallback
@@ -2119,10 +2252,8 @@ app.post(["/api/transcribe", "/api/v1/transcribe"], upload.any(), async (req, re
       formData.append("file", audioBlob, fileName.endsWith(".webm") ? fileName : "recording.webm");
       formData.append("model", "whisper-large-v3-turbo");
 
-      // Set language hint if Tamil is requested (Whisper uses ISO-639-1 code 'ta')
-      if (language && (language.startsWith("ta") || language.toLowerCase().includes("tamil"))) {
-        formData.append("language", "ta");
-      }
+      // Allow Whisper automatic language detection across English, Tamil, and Tanglish
+      formData.append("prompt", "Natural conversation in English, Tamil, and Tanglish.");
 
       const groqRes = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
         method: "POST",

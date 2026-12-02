@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Mic, MicOff, X, Globe, Sparkles } from "lucide-react";
-import { playNeuralTTSUntilEnd, stopAudio } from "../utils/audioService";
+import {
+  playNeuralTTSUntilEnd,
+  stopAudio,
+  retryBlockedAudio,
+  unlockAudioPlayback
+} from "../utils/audioService";
 import { fetchApi, parseChatApiResponse } from "../utils/apiConfig";
 
 const SILENCE_DURATION_MS = 1600;
@@ -50,6 +55,7 @@ export default function VexaVoiceAgent({
   const [userCaption, setUserCaption] = useState("");
   const [aiCaption, setAiCaption] = useState("");
   const [statusNotice, setStatusNotice] = useState("");
+  const [speakerStatus, setSpeakerStatus] = useState("idle");
 
   const isActiveRef = useRef(false);
   const isMutedRef = useRef(false);
@@ -57,6 +63,8 @@ export default function VexaVoiceAgent({
   const mediaStreamRef = useRef(null);
   const audioCtxRef = useRef(null);
   const analyserRef = useRef(null);
+  const analyserStreamRef = useRef(null);
+  const sourceNodeRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const fallbackRecRef = useRef(null);
   const audioChunksRef = useRef([]);
@@ -142,6 +150,14 @@ export default function VexaVoiceAgent({
       mediaStreamRef.current = null;
     }
 
+    if (sourceNodeRef.current) {
+      try {
+        sourceNodeRef.current.disconnect();
+      } catch (_) {}
+      sourceNodeRef.current = null;
+    }
+    analyserStreamRef.current = null;
+
     if (audioCtxRef.current) {
       try {
         audioCtxRef.current.close();
@@ -149,6 +165,36 @@ export default function VexaVoiceAgent({
       audioCtxRef.current = null;
     }
     analyserRef.current = null;
+    setSpeakerStatus("idle");
+  }, [stopVadAndRecorder]);
+
+  // Fully stop/release mic MediaStream tracks and suspend AudioContext before speech playback
+  // so Android Chrome exits low-volume earpiece/call routing and outputs via full media speaker.
+  const releaseMicForSpeech = useCallback(async () => {
+    stopVadAndRecorder(true);
+
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch (_) {}
+      });
+      mediaStreamRef.current = null;
+    }
+
+    if (sourceNodeRef.current) {
+      try {
+        sourceNodeRef.current.disconnect();
+      } catch (_) {}
+      sourceNodeRef.current = null;
+    }
+    analyserStreamRef.current = null;
+
+    if (audioCtxRef.current && audioCtxRef.current.state === "running") {
+      try {
+        await audioCtxRef.current.suspend();
+      } catch (_) {}
+    }
   }, [stopVadAndRecorder]);
 
   const ensureMicAndAnalyser = useCallback(async () => {
@@ -175,15 +221,25 @@ export default function VexaVoiceAgent({
       if (ctx.state === "suspended") {
         await ctx.resume();
       }
-      const source = ctx.createMediaStreamSource(mediaStreamRef.current);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.25;
-      source.connect(analyser);
       audioCtxRef.current = ctx;
       analyserRef.current = analyser;
     } else if (audioCtxRef.current.state === "suspended") {
       await audioCtxRef.current.resume();
+    }
+
+    if (analyserStreamRef.current !== mediaStreamRef.current) {
+      if (sourceNodeRef.current) {
+        try {
+          sourceNodeRef.current.disconnect();
+        } catch (_) {}
+      }
+      const source = audioCtxRef.current.createMediaStreamSource(mediaStreamRef.current);
+      source.connect(analyserRef.current);
+      sourceNodeRef.current = source;
+      analyserStreamRef.current = mediaStreamRef.current;
     }
   }, [setMicTracksEnabled]);
 
@@ -361,7 +417,7 @@ export default function VexaVoiceAgent({
 
         if (!isActiveRef.current) return;
 
-        const { replyText } = await parseChatApiResponse(
+        const { data: chatData, replyText } = await parseChatApiResponse(
           chatRes,
           "Could not reach VEXA response service."
         );
@@ -371,9 +427,9 @@ export default function VexaVoiceAgent({
           transcript,
           replyText,
           {
-            model: chatData.model || selectedModel,
-            liveWeb: Boolean(chatData.liveWeb),
-            source: chatData.source || "voice-agent"
+            model: chatData?.model || selectedModel,
+            liveWeb: Boolean(chatData?.liveWeb),
+            source: chatData?.source || "voice-agent"
           },
           activeSessionIdRef.current
         );
@@ -389,8 +445,11 @@ export default function VexaVoiceAgent({
 
         if (!isActiveRef.current) return;
 
-        // Mute mic stream while VEXA speaks so speaker output cannot cause echo self-cancellation
-        setMicTracksEnabled(false);
+        // Release Android mic MediaStream & suspend AudioContext before speaking
+        await releaseMicForSpeech();
+        if (!isActiveRef.current) return;
+
+        setSpeakerStatus("playing");
         updateState("speaking");
 
         const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
@@ -402,13 +461,21 @@ export default function VexaVoiceAgent({
         const playbackResult = await playNeuralTTSUntilEnd(replyText, {
           lang: ttsLang,
           messageId: `voice-${Date.now()}`,
-          timeoutMs: 5000,
-          speed: Number(voiceSettings?.speed) || 1.0
+          timeoutMs: 8000,
+          speed: Number(voiceSettings?.speed) || 1.0,
+          onStateChange: (audioState) => {
+            if (isActiveRef.current) {
+              setSpeakerStatus(
+                audioState === "blocked" ? "blocked" : audioState === "ended" ? "idle" : "playing"
+              );
+            }
+          }
         });
 
-        // Re-enable mic stream right after TTS finishes and resume Listening...
+        setSpeakerStatus("idle");
+
+        // Re-acquire getUserMedia mic stream cleanly after TTS ends and resume Listening...
         if (isActiveRef.current && !isMutedRef.current) {
-          setMicTracksEnabled(true);
           if (playbackResult?.completed && !playbackResult?.interrupted) {
             startListeningCycle();
           }
@@ -416,7 +483,7 @@ export default function VexaVoiceAgent({
       } catch (err) {
         if (!isActiveRef.current) return;
         console.warn("Voice turn transient issue, auto-retrying:", err?.message);
-        setMicTracksEnabled(true);
+        setSpeakerStatus("idle");
         scheduleAutoRetryToListen("Connection hiccup — listening again...");
       }
     },
@@ -429,7 +496,7 @@ export default function VexaVoiceAgent({
       preferredLanguage,
       voiceSettings,
       onAppendVoiceTurn,
-      setMicTracksEnabled,
+      releaseMicForSpeech,
       transcribeAudioTurn,
       scheduleAutoRetryToListen
     ]
@@ -571,12 +638,10 @@ export default function VexaVoiceAgent({
     setIsMuted(nextMuted);
 
     if (nextMuted) {
-      stopVadAndRecorder(true);
-      setMicTracksEnabled(false);
+      releaseMicForSpeech();
       stopAudio();
       updateState("muted");
     } else {
-      setMicTracksEnabled(true);
       startListeningCycle();
     }
   };
@@ -684,7 +749,23 @@ export default function VexaVoiceAgent({
         <div className="vexa-voice-status-text">{statusLabel}</div>
 
         {agentState === "speaking" && (
-          <div className="vexa-voice-interrupt-hint">Tap orb to interrupt</div>
+          <div className="vexa-voice-speaking-meta">
+            <button
+              type="button"
+              className={`vexa-voice-speaker-badge ${speakerStatus === "blocked" ? "is-blocked" : ""}`}
+              onClick={async () => {
+                try {
+                  unlockAudioPlayback();
+                  const resumed = await retryBlockedAudio();
+                  if (resumed) setSpeakerStatus("playing");
+                } catch (_) {}
+              }}
+              title={speakerStatus === "blocked" ? "Tap to enable voice audio" : "Audio Playing"}
+            >
+              {speakerStatus === "blocked" ? "🔇 Tap to Unmute" : "🔊 Audio Playing"}
+            </button>
+            <div className="vexa-voice-interrupt-hint">Tap orb to interrupt</div>
+          </div>
         )}
         {agentState === "listening" && (
           <div className="vexa-voice-interrupt-hint">Tap orb anytime to send now</div>

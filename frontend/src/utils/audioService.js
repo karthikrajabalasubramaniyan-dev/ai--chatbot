@@ -16,6 +16,7 @@ let activeCompletionResolver = null;
 let activeSynthKeepAlive = null;
 let activeSynthStartTimer = null;
 let activeSafetyTimer = null;
+let pendingRetryPlayback = null;
 const listeners = new Set();
 
 export function setPreferredVoiceLang(lang) {
@@ -176,9 +177,25 @@ export function stopAudio() {
       window.speechSynthesis.cancel();
     } catch (_) {}
   }
+  pendingRetryPlayback = null;
   activeMessageId = null;
   resolvePendingCompletion({ completed: false, interrupted: true });
   notifyListeners();
+}
+
+export async function retryBlockedAudio() {
+  unlockAudioPlayback();
+  if (typeof pendingRetryPlayback === "function") {
+    return await pendingRetryPlayback();
+  }
+  if (currentAudio && currentAudio.paused && currentAudio.src) {
+    currentAudio.muted = false;
+    currentAudio.volume = 1.0;
+    await currentAudio.play();
+    notifyListeners();
+    return true;
+  }
+  return false;
 }
 
 function stripMarkdownForSpeech(text) {
@@ -278,7 +295,8 @@ export async function playNeuralTTSUntilEnd(
 
   const lang = options.lang || "en-IN";
   const messageId = options.messageId || "global";
-  const timeoutMs = options.timeoutMs || 5000;
+  const timeoutMs = options.timeoutMs || 8000;
+  const onStateChange = typeof options.onStateChange === "function" ? options.onStateChange : null;
   const playbackRate =
     Number.isFinite(Number(options.speed)) && Number(options.speed) > 0
       ? Number(options.speed)
@@ -286,6 +304,7 @@ export async function playNeuralTTSUntilEnd(
 
   activeMessageId = messageId;
   notifyListeners();
+  onStateChange?.("loading");
 
   // Clear any stuck browser speechSynthesis queue before starting playback
   try {
@@ -299,10 +318,12 @@ export async function playNeuralTTSUntilEnd(
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
+      pendingRetryPlayback = null;
       clearTimers();
       if (activeCompletionResolver === finish) {
         activeCompletionResolver = null;
       }
+      onStateChange?.("ended");
       resolve(outcome);
     };
 
@@ -346,7 +367,7 @@ export async function playNeuralTTSUntilEnd(
         const audio = unlockedAudioEl || new Audio();
         audio.src = blobUrl;
         audio.muted = false;
-        audio.volume = 1;
+        audio.volume = 1.0;
         audio.defaultPlaybackRate = playbackRate;
         audio.playbackRate = playbackRate;
         currentAudio = audio;
@@ -358,7 +379,10 @@ export async function playNeuralTTSUntilEnd(
           }
         }, maxAudioDurationMs);
 
-        audio.onplay = () => notifyListeners();
+        audio.onplay = () => {
+          onStateChange?.("playing");
+          notifyListeners();
+        };
         audio.onended = () => {
           finish({ completed: true, interrupted: false });
           stopAudio();
@@ -371,6 +395,7 @@ export async function playNeuralTTSUntilEnd(
             currentAudio.onerror = null;
             currentAudio = null;
           }
+          onStateChange?.("playing");
           fallbackSpeechSynthesis(
             text,
             lang,
@@ -383,12 +408,34 @@ export async function playNeuralTTSUntilEnd(
           );
         };
 
-        await audio.play();
-        notifyListeners();
+        try {
+          await audio.play();
+          onStateChange?.("playing");
+          notifyListeners();
+        } catch (playErr) {
+          if (settled) return;
+          if (playErr?.name === "NotAllowedError") {
+            console.warn("Audio play blocked by autoplay policy — awaiting tap to unmute.");
+            onStateChange?.("blocked");
+            pendingRetryPlayback = async () => {
+              audio.muted = false;
+              audio.volume = 1.0;
+              audio.defaultPlaybackRate = playbackRate;
+              audio.playbackRate = playbackRate;
+              await audio.play();
+              onStateChange?.("playing");
+              notifyListeners();
+              return true;
+            };
+            return;
+          }
+          throw playErr;
+        }
       } catch (err) {
         if (settled) return;
         clearTimers();
         console.warn("Neural TTS fallback to browser speechSynthesis:", err?.name, err?.message);
+        onStateChange?.("playing");
         fallbackSpeechSynthesis(
           text,
           lang,
