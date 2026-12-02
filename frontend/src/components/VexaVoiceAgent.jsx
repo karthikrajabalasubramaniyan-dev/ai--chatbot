@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Mic, MicOff, X, Globe, Sparkles } from "lucide-react";
 import { playNeuralTTSUntilEnd, stopAudio } from "../utils/audioService";
-import { fetchApi } from "../utils/apiConfig";
+import { fetchApi, parseChatApiResponse } from "../utils/apiConfig";
 
 const SILENCE_DURATION_MS = 1600;
 const SPEECH_RMS_THRESHOLD = 0.015;
@@ -361,12 +361,10 @@ export default function VexaVoiceAgent({
 
         if (!isActiveRef.current) return;
 
-        const chatData = await chatRes.json().catch(() => ({}));
-        if (!chatRes.ok || !chatData?.response) {
-          throw new Error(chatData?.error || "Could not reach VEXA response service.");
-        }
-
-        const replyText = chatData.response;
+        const { replyText } = await parseChatApiResponse(
+          chatRes,
+          "Could not reach VEXA response service."
+        );
         setAiCaption(replyText);
 
         const savedConvId = onAppendVoiceTurn?.(

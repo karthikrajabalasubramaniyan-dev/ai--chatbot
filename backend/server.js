@@ -1002,8 +1002,13 @@ async function handleChatRequest(req, res) {
 
   // If no live models are configured at all, return safe mock response
   if (modelsToAttempt.length === 0) {
+    const mockReply = getMockResponse(message, activeModel);
     return res.json({
-      response: getMockResponse(message, activeModel),
+      success: true,
+      reply: mockReply,
+      response: mockReply,
+      text: mockReply,
+      model: activeModel || "vexa-demo",
       session_id: session_id || "",
       liveWeb: false
     });
@@ -1011,12 +1016,15 @@ async function handleChatRequest(req, res) {
 
   // Attempt generation with cascade fallback across configured models
   let finalResponse = null;
+  let usedModel = activeModel || "llama-3.3-70b-versatile";
   let lastAttemptError = null;
 
   for (const candidate of modelsToAttempt) {
     try {
-      finalResponse = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
-      if (finalResponse) {
+      const candidateReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
+      if (candidateReply && String(candidateReply).trim()) {
+        finalResponse = String(candidateReply);
+        usedModel = candidate.model || usedModel;
         break;
       }
     } catch (err) {
@@ -1025,9 +1033,13 @@ async function handleChatRequest(req, res) {
     }
   }
 
-  if (finalResponse) {
+  if (finalResponse && finalResponse.trim()) {
     return res.json({
+      success: true,
+      reply: finalResponse,
       response: finalResponse,
+      text: finalResponse,
+      model: usedModel,
       session_id: session_id || "",
       liveWeb: liveWeb !== false
     });
@@ -1036,9 +1048,22 @@ async function handleChatRequest(req, res) {
   // Graceful fallback if all configured live providers fail
   console.error("All AI provider attempts failed:", sanitizeError(lastAttemptError?.message || "Unknown error"));
 
+  const safeFallback = getMockResponse(message, activeModel);
+  if (!safeFallback || !String(safeFallback).trim()) {
+    return res.status(502).json({
+      success: false,
+      error: sanitizeError(lastAttemptError?.message || "AI service returned an empty response.")
+    });
+  }
+
   return res.json({
-    response: getMockResponse(message, activeModel),
-    session_id: session_id || ""
+    success: true,
+    reply: safeFallback,
+    response: safeFallback,
+    text: safeFallback,
+    model: usedModel,
+    session_id: session_id || "",
+    source: "fallback"
   });
 }
 
@@ -1131,10 +1156,14 @@ async function handleGroqChatRequest(req, res) {
           preferredLanguage: effectivePreferredLanguage,
           isVoiceTurn: Boolean(isVoiceTurn)
         });
-        if (geminiReply) {
+        if (geminiReply && String(geminiReply).trim()) {
+          const modelLabel = hasImage ? "gemini-2.5-flash (vision)" : "gemini-2.5-flash";
           return res.json({
+            success: true,
+            reply: geminiReply,
             response: geminiReply,
-            model: hasImage ? "gemini-2.5-flash (vision)" : "gemini-2.5-flash",
+            text: geminiReply,
+            model: modelLabel,
             session_id: session_id || "",
             source: hasImage ? "gemini-multimodal" : "gemini-fallback",
             liveWeb: liveWeb !== false
@@ -1145,8 +1174,12 @@ async function handleGroqChatRequest(req, res) {
       }
     }
 
+    const demoReply = `[Groq Demo Response]:\n\nHello! I received your message: "${effectiveMessage}". To enable live Groq inference, please set a valid GROQ_API_KEY in your backend .env file.`;
     return res.json({
-      response: `[Groq Demo Response]:\n\nHello! I received your message: "${effectiveMessage}". To enable live Groq inference, please set a valid GROQ_API_KEY in your backend .env file.`,
+      success: true,
+      reply: demoReply,
+      response: demoReply,
+      text: demoReply,
       model: "llama-3.3-70b-versatile",
       session_id: session_id || "",
       source: "mock",
@@ -1273,10 +1306,14 @@ async function handleGroqChatRequest(req, res) {
     }
   }
 
-  if (reply) {
+  if (reply && String(reply).trim()) {
+    const resolvedModel = successfulModel || (hasImage ? "llama-4-scout-vision" : "llama-3.3-70b-versatile");
     return res.json({
+      success: true,
+      reply,
       response: reply,
-      model: successfulModel || (hasImage ? "llama-4-scout-vision" : "llama-3.3-70b-versatile"),
+      text: reply,
+      model: resolvedModel,
       session_id: session_id || "",
       source: "groq",
       liveWeb: liveWeb !== false
@@ -1304,10 +1341,14 @@ async function handleGroqChatRequest(req, res) {
         preferredLanguage: effectivePreferredLanguage,
         isVoiceTurn: Boolean(isVoiceTurn)
       });
-      if (geminiReply) {
+      if (geminiReply && String(geminiReply).trim()) {
+        const resolvedModel = hasImage ? "gemini-2.5-flash (vision)" : "llama-3.3-70b-versatile";
         return res.json({
+          success: true,
+          reply: geminiReply,
           response: geminiReply,
-          model: hasImage ? "gemini-2.5-flash (vision)" : "llama-3.3-70b-versatile",
+          text: geminiReply,
+          model: resolvedModel,
           session_id: session_id || "",
           source: hasImage ? "gemini-multimodal" : "fallback",
           liveWeb: liveWeb !== false
@@ -1322,8 +1363,18 @@ async function handleGroqChatRequest(req, res) {
     fallbackText = `**[VEXA • Vision]**\n\nI received your request${hasImage ? " and image" : ""}: "${effectiveMessage}"\n\n*(Note: Vision model notice: ${sanitizeError(lastErrorDetail || "Service temporarily unavailable")}. Please verify your API keys or switch to Gemini (Default).)*`;
   }
 
+  if (!fallbackText || !String(fallbackText).trim()) {
+    return res.status(502).json({
+      success: false,
+      error: sanitizeError(lastErrorDetail || "AI service returned an empty response.")
+    });
+  }
+
   return res.json({
+    success: true,
+    reply: fallbackText,
     response: fallbackText,
+    text: fallbackText,
     model: hasImage ? "gemini-2.5-flash (vision)" : "llama-3.3-70b-versatile",
     session_id: session_id || "",
     source: "fallback",
@@ -1786,28 +1837,36 @@ async function handleStudyAgentRequest(req, res) {
       }
     }
 
-    if (finalResponse) {
+    if (finalResponse && String(finalResponse).trim()) {
       return res.json({
         success: true,
         mode,
         topic: safeTopic,
+        reply: finalResponse,
         response: finalResponse,
+        text: finalResponse,
+        model: "llama-3.3-70b-versatile",
         source: "live"
       });
     }
 
     // High quality mock fallback
+    const mockStudyNotes = getMockStudyAgentResponse(mode, safeTopic);
     return res.json({
       success: true,
       mode,
       topic: safeTopic,
-      response: getMockStudyAgentResponse(mode, safeTopic),
+      reply: mockStudyNotes,
+      response: mockStudyNotes,
+      text: mockStudyNotes,
+      model: "llama-3.3-70b-versatile",
       source: "mock"
     });
 
   } catch (error) {
     console.error("Study Agent handler error:", sanitizeError(error.message));
     return res.status(500).json({
+      success: false,
       error: "Failed to generate exam prep notes",
       details: sanitizeError(error.message)
     });
@@ -2219,6 +2278,24 @@ app.post("/api/verify-email-domain", async (req, res) => {
       error: "This email domain could not be verified with active mail servers (MX check failed). Please use a real email."
     });
   }
+});
+
+// Explicit JSON 404 handler for any unmatched /api/* route so it never falls through to HTML/empty body
+app.use("/api", (req, res) => {
+  return res.status(404).json({
+    success: false,
+    error: `API endpoint not found: ${req.method} ${req.originalUrl}`
+  });
+});
+
+// Global JSON error handler so unhandled middleware errors always return JSON
+app.use((err, req, res, _next) => {
+  console.error("Express unhandled error:", sanitizeError(err?.message || "Unknown server error"));
+  if (res.headersSent) return;
+  return res.status(err?.status || 500).json({
+    success: false,
+    error: sanitizeError(err?.message || "Internal server error")
+  });
 });
 
 let server;

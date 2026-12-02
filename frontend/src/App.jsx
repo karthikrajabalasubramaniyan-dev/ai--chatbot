@@ -4,7 +4,7 @@ import ChatArea from "./components/ChatArea";
 import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
 import VexaVoiceAgent from "./components/VexaVoiceAgent";
 import { playNeuralTTS, stopAudio, setPreferredVoiceLang, setPreferredSpeechRate } from "./utils/audioService";
-import { API_BASE, fetchApi } from "./utils/apiConfig";
+import { API_BASE, fetchApi, parseChatApiResponse } from "./utils/apiConfig";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -704,27 +704,15 @@ export default function App() {
 
       if (activeUidRef.current !== requestUid) return;
 
-      let data = null;
-      try {
-        data = await response.json();
-      } catch {
-        data = null;
-      }
-
-      if (!response.ok) {
-        const errorDetail =
-          data?.error || data?.details || `Server error (HTTP ${response.status})`;
-        throw new Error(errorDetail);
-      }
-
-      if (!data || !data.response) {
-        throw new Error("Received empty response from backend server.");
-      }
+      const { data, replyText } = await parseChatApiResponse(
+        response,
+        "Received empty response from backend server."
+      );
 
       const aiMessage = {
         id: (Date.now() + 1).toString(),
         role: "assistant",
-        content: data.response,
+        content: replyText,
         timestamp: new Date().toISOString(),
         liveWeb: data.liveWeb || false,
         source: data.source || null,
@@ -744,9 +732,9 @@ export default function App() {
       });
 
       if (voiceSettings.autoRead) {
-        const hasTamil = /[\u0B80-\u0BFF]/.test(data.response);
+        const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
         const ttsLang = hasTamil ? "ta-IN" : voiceSettings.voice || "en-IN";
-        playNeuralTTS(data.response, ttsLang, aiMessage.id);
+        playNeuralTTS(replyText, ttsLang, aiMessage.id);
       }
     } catch (error) {
       console.error("AI chat error:", error);
@@ -869,12 +857,10 @@ export default function App() {
 
       if (activeUidRef.current !== requestUid) return;
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || `Server error (${response.status})`);
-      }
-
-      const generatedNotes = data.response;
+      const { data, replyText: generatedNotes } = await parseChatApiResponse(
+        response,
+        "Received empty Study Agent response from backend server."
+      );
 
       const aiMessage = {
         id: (Date.now() + 1).toString(),
