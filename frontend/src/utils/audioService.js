@@ -1,11 +1,19 @@
-// Audio service for natural neural TTS playback and fallback
+// Audio service for natural neural TTS playback, autoplay unlock, and speechSynthesis fallback
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
+// Tiny 1-sample silent WAV used to unlock HTML5 Audio during a user gesture
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+let unlockedAudioEl = null;
+let unlockedAudioCtx = null;
 let currentAudio = null;
 let currentBlobUrl = null;
 let activeMessageId = null;
 let preferredVoiceLang = "en-IN";
 let activeCompletionResolver = null;
+let activeSynthKeepAlive = null;
+let activeSafetyTimer = null;
 const listeners = new Set();
 
 export function setPreferredVoiceLang(lang) {
@@ -14,6 +22,78 @@ export function setPreferredVoiceLang(lang) {
 
 export function getPreferredVoiceLang() {
   return preferredVoiceLang;
+}
+
+/**
+ * Call synchronously inside a user click/tap gesture (e.g. clicking the Voice Waveform button)
+ * to unlock HTML5 Audio, Web AudioContext, and window.speechSynthesis for later async TTS.
+ */
+export function unlockAudioPlayback() {
+  try {
+    if (!unlockedAudioEl) {
+      unlockedAudioEl = new Audio();
+      unlockedAudioEl.playsInline = true;
+      unlockedAudioEl.preload = "auto";
+    }
+    unlockedAudioEl.src = SILENT_WAV_DATA_URI;
+    unlockedAudioEl.muted = true;
+    const playPromise = unlockedAudioEl.play();
+    if (playPromise && typeof playPromise.then === "function") {
+      playPromise
+        .then(() => {
+          try {
+            unlockedAudioEl.pause();
+            unlockedAudioEl.currentTime = 0;
+            unlockedAudioEl.muted = false;
+          } catch (_) {}
+        })
+        .catch(() => {
+          try {
+            unlockedAudioEl.muted = false;
+          } catch (_) {}
+        });
+    } else {
+      unlockedAudioEl.muted = false;
+    }
+  } catch (_) {}
+
+  try {
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    if (AudioContextCtor) {
+      if (!unlockedAudioCtx) {
+        unlockedAudioCtx = new AudioContextCtor();
+      }
+      if (unlockedAudioCtx.state === "suspended") {
+        unlockedAudioCtx.resume().catch(() => {});
+      }
+      const buffer = unlockedAudioCtx.createBuffer(1, 1, 22050);
+      const source = unlockedAudioCtx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(unlockedAudioCtx.destination);
+      source.start(0);
+    }
+  } catch (_) {}
+
+  try {
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      const primer = new SpeechSynthesisUtterance(" ");
+      primer.volume = 0;
+      primer.rate = 10;
+      window.speechSynthesis.speak(primer);
+    }
+  } catch (_) {}
+}
+
+function clearTimers() {
+  if (activeSynthKeepAlive) {
+    clearInterval(activeSynthKeepAlive);
+    activeSynthKeepAlive = null;
+  }
+  if (activeSafetyTimer) {
+    clearTimeout(activeSafetyTimer);
+    activeSafetyTimer = null;
+  }
 }
 
 function resolvePendingCompletion(result = { completed: true, interrupted: false }) {
@@ -56,8 +136,10 @@ export function getActiveSpeakingId() {
 }
 
 export function stopAudio() {
+  clearTimers();
   if (currentAudio) {
     try {
+      currentAudio.onplay = null;
       currentAudio.onended = null;
       currentAudio.onerror = null;
       currentAudio.pause();
@@ -81,6 +163,20 @@ export function stopAudio() {
   notifyListeners();
 }
 
+function stripMarkdownForSpeech(text) {
+  if (!text || typeof text !== "string") return "";
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_~#>|\\-]/g, " ")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
   stopAudio();
 
@@ -90,11 +186,16 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
   notifyListeners();
 
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+
     const response = await fetch(`${API_BASE}/api/tts`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, lang })
+      body: JSON.stringify({ text, lang }),
+      signal: controller.signal
     });
+    clearTimeout(timer);
 
     if (!response.ok) {
       throw new Error(`TTS server returned status ${response.status}`);
@@ -108,7 +209,9 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
     const blobUrl = URL.createObjectURL(audioBlob);
     currentBlobUrl = blobUrl;
 
-    const audio = new Audio(blobUrl);
+    const audio = unlockedAudioEl || new Audio();
+    audio.src = blobUrl;
+    audio.muted = false;
     currentAudio = audio;
 
     audio.onplay = () => notifyListeners();
@@ -131,15 +234,35 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
   }
 }
 
-// Plays neural TTS and resolves only when playback finishes (or is interrupted via stopAudio)
-export async function playNeuralTTSUntilEnd(text, lang = "en-IN", messageId = null) {
+/**
+ * Plays neural TTS (/api/tts with 5s timeout) and resolves only when playback finishes
+ * (or when interrupted via stopAudio). Automatically falls back to window.speechSynthesis
+ * with a safety max-duration timer so the voice loop never freezes.
+ *
+ * Accepts either playNeuralTTSUntilEnd(text, { lang, messageId, timeoutMs })
+ * or playNeuralTTSUntilEnd(text, langString, messageId).
+ */
+export async function playNeuralTTSUntilEnd(
+  text,
+  optionsOrLang = "en-IN",
+  legacyMessageId = null
+) {
   stopAudio();
 
   if (!text || !text.trim()) {
     return { completed: true, interrupted: false };
   }
 
-  activeMessageId = messageId || "global";
+  const options =
+    typeof optionsOrLang === "object" && optionsOrLang !== null
+      ? optionsOrLang
+      : { lang: optionsOrLang, messageId: legacyMessageId };
+
+  const lang = options.lang || "en-IN";
+  const messageId = options.messageId || "global";
+  const timeoutMs = options.timeoutMs || 5000;
+
+  activeMessageId = messageId;
   notifyListeners();
 
   return new Promise((resolve) => {
@@ -147,6 +270,7 @@ export async function playNeuralTTSUntilEnd(text, lang = "en-IN", messageId = nu
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
+      clearTimers();
       if (activeCompletionResolver === finish) {
         activeCompletionResolver = null;
       }
@@ -155,13 +279,22 @@ export async function playNeuralTTSUntilEnd(text, lang = "en-IN", messageId = nu
 
     activeCompletionResolver = finish;
 
+    // Overall safety ceiling based on text length so playback can never hang indefinitely
+    const cleanWordCount = stripMarkdownForSpeech(text).split(/\s+/).filter(Boolean).length;
+    const maxAudioDurationMs = Math.max(15000, Math.min(95000, cleanWordCount * 750 + 6000));
+
     (async () => {
       try {
+        const controller = new AbortController();
+        const fetchTimeout = setTimeout(() => controller.abort(), timeoutMs);
+
         const response = await fetch(`${API_BASE}/api/tts`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, lang })
+          body: JSON.stringify({ text, lang }),
+          signal: controller.signal
         });
+        clearTimeout(fetchTimeout);
 
         if (settled) return;
 
@@ -179,8 +312,17 @@ export async function playNeuralTTSUntilEnd(text, lang = "en-IN", messageId = nu
         const blobUrl = URL.createObjectURL(audioBlob);
         currentBlobUrl = blobUrl;
 
-        const audio = new Audio(blobUrl);
+        const audio = unlockedAudioEl || new Audio();
+        audio.src = blobUrl;
+        audio.muted = false;
         currentAudio = audio;
+
+        activeSafetyTimer = setTimeout(() => {
+          if (!settled) {
+            finish({ completed: true, interrupted: false });
+            stopAudio();
+          }
+        }, maxAudioDurationMs);
 
         audio.onplay = () => notifyListeners();
         audio.onended = () => {
@@ -189,8 +331,15 @@ export async function playNeuralTTSUntilEnd(text, lang = "en-IN", messageId = nu
         };
         audio.onerror = () => {
           if (settled) return;
+          clearTimers();
+          if (currentAudio) {
+            currentAudio.onended = null;
+            currentAudio.onerror = null;
+            currentAudio = null;
+          }
           fallbackSpeechSynthesis(text, lang, messageId, () => {
             finish({ completed: true, interrupted: false });
+            stopAudio();
           });
         };
 
@@ -198,9 +347,11 @@ export async function playNeuralTTSUntilEnd(text, lang = "en-IN", messageId = nu
         notifyListeners();
       } catch (err) {
         if (settled) return;
-        console.warn("Neural TTS fallback to browser speechSynthesis:", err.message);
+        clearTimers();
+        console.warn("Neural TTS fallback to browser speechSynthesis:", err?.name, err?.message);
         fallbackSpeechSynthesis(text, lang, messageId, () => {
           finish({ completed: true, interrupted: false });
+          stopAudio();
         });
       }
     })();
@@ -209,36 +360,80 @@ export async function playNeuralTTSUntilEnd(text, lang = "en-IN", messageId = nu
 
 function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone = null) {
   if (!window.speechSynthesis) {
-    stopAudio();
     onDone?.();
     return;
   }
 
-  const cleanText = text
-    .replace(/[*#`_\-]/g, "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .trim();
-
+  const cleanText = stripMarkdownForSpeech(text);
   if (!cleanText) {
-    stopAudio();
     onDone?.();
     return;
   }
 
-  const utterance = new SpeechSynthesisUtterance(cleanText);
-  const hasTamil = /[\u0B80-\u0BFF]/.test(cleanText);
-  utterance.lang = hasTamil || (lang && lang.startsWith("ta")) ? "ta-IN" : "en-IN";
+  // Keep utterances concise if extraordinarily long and add safety max-duration timer
+  const spokenText = cleanText.length > 1500 ? `${cleanText.slice(0, 1500)}...` : cleanText;
+  const wordCount = spokenText.split(/\s+/).filter(Boolean).length;
+  const safetyMs = Math.max(10000, Math.min(75000, wordCount * 700 + 4000));
+
+  let doneCalled = false;
+  const completeOnce = () => {
+    if (doneCalled) return;
+    doneCalled = true;
+    clearTimers();
+    if (onDone) {
+      onDone();
+    } else {
+      stopAudio();
+    }
+  };
+
+  try {
+    window.speechSynthesis.cancel();
+  } catch (_) {}
+
+  const utterance = new SpeechSynthesisUtterance(spokenText);
+  const hasTamil = /[\u0B80-\u0BFF]/.test(spokenText);
+  const targetLang = hasTamil || (lang && lang.startsWith("ta")) ? "ta-IN" : "en-IN";
+  utterance.lang = targetLang;
+  utterance.rate = 1.0;
+
+  // Pick matching voice if browser voices are loaded, else leave default
+  try {
+    const voices = window.speechSynthesis.getVoices() || [];
+    const matchedVoice =
+      voices.find((v) => v.lang?.toLowerCase() === targetLang.toLowerCase()) ||
+      voices.find((v) => v.lang?.toLowerCase().startsWith(targetLang.split("-")[0].toLowerCase())) ||
+      voices.find((v) => v.default) ||
+      voices[0];
+    if (matchedVoice) {
+      utterance.voice = matchedVoice;
+    }
+  } catch (_) {}
 
   activeMessageId = messageId || "global";
   utterance.onstart = () => notifyListeners();
-  utterance.onend = () => {
-    onDone?.();
-    stopAudio();
-  };
-  utterance.onerror = () => {
-    onDone?.();
-    stopAudio();
-  };
+  utterance.onend = () => completeOnce();
+  utterance.onerror = () => completeOnce();
 
-  window.speechSynthesis.speak(utterance);
+  // Chrome speechSynthesis watchdog (prevents Chrome pause bug on >15s speech)
+  activeSynthKeepAlive = setInterval(() => {
+    try {
+      if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+        window.speechSynthesis.pause();
+        window.speechSynthesis.resume();
+      }
+    } catch (_) {}
+  }, 10000);
+
+  // Safety max-duration timer so the voice loop NEVER freezes if browser drops onend
+  activeSafetyTimer = setTimeout(() => {
+    completeOnce();
+  }, safetyMs);
+
+  try {
+    window.speechSynthesis.speak(utterance);
+    notifyListeners();
+  } catch (_) {
+    completeOnce();
+  }
 }

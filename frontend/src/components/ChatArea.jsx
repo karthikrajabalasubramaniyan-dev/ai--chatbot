@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import MessageItem from "./MessageItem";
 import TypingIndicator from "./TypingIndicator";
-import { stopAudio, subscribeAudioState } from "../utils/audioService";
+import { stopAudio, subscribeAudioState, unlockAudioPlayback } from "../utils/audioService";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
@@ -717,6 +717,7 @@ export default function ChatArea({
                   className="command-voice-wave-btn"
                   onClick={() => {
                     stopAudio();
+                    unlockAudioPlayback();
                     onOpenVoiceAgent?.();
                   }}
                   disabled={isLoading || voiceStatus === "listening" || voiceStatus === "processing"}

@@ -5,7 +5,7 @@ import { playNeuralTTSUntilEnd, stopAudio } from "../utils/audioService";
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 const SILENCE_DURATION_MS = 1600;
-const SPEECH_RMS_THRESHOLD = 0.026;
+const SPEECH_RMS_THRESHOLD = 0.015;
 const MAX_RECORDING_MS = 30000;
 
 function formatModelBadge(model) {
@@ -93,7 +93,7 @@ export default function VexaVoiceAgent({
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       try {
         mediaRecorderRef.current.stop();
-      } catch (_) {}
+      } catch (_) { }
     }
     mediaRecorderRef.current = null;
     setAudioLevel(0);
@@ -108,7 +108,7 @@ export default function VexaVoiceAgent({
       mediaStreamRef.current.getTracks().forEach((t) => {
         try {
           t.stop();
-        } catch (_) {}
+        } catch (_) { }
       });
       mediaStreamRef.current = null;
     }
@@ -116,7 +116,7 @@ export default function VexaVoiceAgent({
     if (audioCtxRef.current) {
       try {
         audioCtxRef.current.close();
-      } catch (_) {}
+      } catch (_) { }
       audioCtxRef.current = null;
     }
     analyserRef.current = null;
@@ -273,7 +273,7 @@ export default function VexaVoiceAgent({
 
         if (!isActiveRef.current) return;
 
-        // Speak response via neural TTS (Pallavi Tamil / Tanglish or English)
+        // Speak response via neural TTS (Pallavi Tamil / Tanglish or English, with 5s timeout & speechSynthesis fallback)
         updateState("speaking");
         const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
         const ttsLang =
@@ -281,11 +281,11 @@ export default function VexaVoiceAgent({
             ? "ta-IN"
             : voiceSettings?.voice || "ta-IN";
 
-        const playbackResult = await playNeuralTTSUntilEnd(
-          replyText,
-          ttsLang,
-          `voice-${Date.now()}`
-        );
+        const playbackResult = await playNeuralTTSUntilEnd(replyText, {
+          lang: ttsLang,
+          messageId: `voice-${Date.now()}`,
+          timeoutMs: 5000
+        });
 
         // Once TTS finishes naturally, loop back to Listening for hands-free conversation
         if (
@@ -467,7 +467,7 @@ export default function VexaVoiceAgent({
     }
   };
 
-  // Tap-to-Interrupt when speaking, or unmute when muted
+  // Tap-to-Interrupt when speaking, Tap-to-Send during listening, or unmute when muted
   const handleOrbTap = () => {
     if (agentStateRef.current === "speaking") {
       stopAudio();
@@ -476,9 +476,11 @@ export default function VexaVoiceAgent({
       }
     } else if (agentStateRef.current === "muted") {
       handleToggleMute();
-    } else if (agentStateRef.current === "listening" && speechDetectedRef.current) {
-      // Allow manual tap to immediately send current spoken segment
+    } else if (agentStateRef.current === "listening") {
+      // Allow tapping the orb anytime during Listening... to immediately stop & send audio
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        speechDetectedRef.current = true;
+        discardRecordingRef.current = false;
         mediaRecorderRef.current.stop();
       }
     }
@@ -551,7 +553,9 @@ export default function VexaVoiceAgent({
               ? "Tap to interrupt VEXA"
               : agentState === "muted"
                 ? "Tap to unmute"
-                : "VEXA Live Voice Orb"
+                : agentState === "listening"
+                  ? "Tap to send voice immediately"
+                  : "VEXA Live Voice Orb"
           }
           aria-label={statusLabel}
         >
@@ -564,6 +568,9 @@ export default function VexaVoiceAgent({
 
         {agentState === "speaking" && (
           <div className="vexa-voice-interrupt-hint">Tap orb to interrupt</div>
+        )}
+        {agentState === "listening" && (
+          <div className="vexa-voice-interrupt-hint">Tap orb anytime to send now</div>
         )}
 
         {/* Live Captions */}
