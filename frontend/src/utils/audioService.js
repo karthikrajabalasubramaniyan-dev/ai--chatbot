@@ -1,5 +1,5 @@
 // Audio service for natural neural TTS playback, autoplay unlock, and speechSynthesis fallback
-import { API_BASE } from "./apiConfig";
+import { fetchApi } from "./apiConfig";
 
 // Tiny 1-sample silent WAV used to unlock HTML5 Audio during a user gesture
 const SILENT_WAV_DATA_URI =
@@ -14,6 +14,7 @@ let preferredVoiceLang = "en-IN";
 let preferredSpeechRate = 1.0;
 let activeCompletionResolver = null;
 let activeSynthKeepAlive = null;
+let activeSynthStartTimer = null;
 let activeSafetyTimer = null;
 const listeners = new Set();
 
@@ -55,17 +56,20 @@ export function unlockAudioPlayback() {
             unlockedAudioEl.pause();
             unlockedAudioEl.currentTime = 0;
             unlockedAudioEl.muted = false;
-          } catch (_) { }
+            unlockedAudioEl.volume = 1;
+          } catch (_) {}
         })
         .catch(() => {
           try {
             unlockedAudioEl.muted = false;
-          } catch (_) { }
+            unlockedAudioEl.volume = 1;
+          } catch (_) {}
         });
     } else {
       unlockedAudioEl.muted = false;
+      unlockedAudioEl.volume = 1;
     }
-  } catch (_) { }
+  } catch (_) {}
 
   try {
     const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
@@ -74,7 +78,7 @@ export function unlockAudioPlayback() {
         unlockedAudioCtx = new AudioContextCtor();
       }
       if (unlockedAudioCtx.state === "suspended") {
-        unlockedAudioCtx.resume().catch(() => { });
+        unlockedAudioCtx.resume().catch(() => {});
       }
       const buffer = unlockedAudioCtx.createBuffer(1, 1, 22050);
       const source = unlockedAudioCtx.createBufferSource();
@@ -82,7 +86,7 @@ export function unlockAudioPlayback() {
       source.connect(unlockedAudioCtx.destination);
       source.start(0);
     }
-  } catch (_) { }
+  } catch (_) {}
 
   try {
     if (window.speechSynthesis) {
@@ -92,13 +96,17 @@ export function unlockAudioPlayback() {
       primer.rate = 10;
       window.speechSynthesis.speak(primer);
     }
-  } catch (_) { }
+  } catch (_) {}
 }
 
 function clearTimers() {
   if (activeSynthKeepAlive) {
     clearInterval(activeSynthKeepAlive);
     activeSynthKeepAlive = null;
+  }
+  if (activeSynthStartTimer) {
+    clearTimeout(activeSynthStartTimer);
+    activeSynthStartTimer = null;
   }
   if (activeSafetyTimer) {
     clearTimeout(activeSafetyTimer);
@@ -112,7 +120,7 @@ function resolvePendingCompletion(result = { completed: true, interrupted: false
     activeCompletionResolver = null;
     try {
       resolve(result);
-    } catch (_) { }
+    } catch (_) {}
   }
 }
 
@@ -131,7 +139,7 @@ export function subscribeAudioState(fn) {
   listeners.add(fn);
   try {
     fn(isAudioSpeaking(), activeMessageId);
-  } catch (_) { }
+  } catch (_) {}
   return () => listeners.delete(fn);
 }
 
@@ -154,19 +162,19 @@ export function stopAudio() {
       currentAudio.onerror = null;
       currentAudio.pause();
       currentAudio.currentTime = 0;
-    } catch (_) { }
+    } catch (_) {}
     currentAudio = null;
   }
   if (currentBlobUrl) {
     try {
       URL.revokeObjectURL(currentBlobUrl);
-    } catch (_) { }
+    } catch (_) {}
     currentBlobUrl = null;
   }
   if (window.speechSynthesis) {
     try {
       window.speechSynthesis.cancel();
-    } catch (_) { }
+    } catch (_) {}
   }
   activeMessageId = null;
   resolvePendingCompletion({ completed: false, interrupted: true });
@@ -199,7 +207,7 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
 
-    const response = await fetch(`${API_BASE}/api/tts`, {
+    const response = await fetchApi("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, lang }),
@@ -222,8 +230,9 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
     const audio = unlockedAudioEl || new Audio();
     audio.src = blobUrl;
     audio.muted = false;
-    audio.defaultPlaybackRate = preferredSpeechRate;
-    audio.playbackRate = preferredSpeechRate;
+    audio.volume = 1;
+    audio.defaultPlaybackRate = preferredSpeechRate || 1.0;
+    audio.playbackRate = preferredSpeechRate || 1.0;
     currentAudio = audio;
 
     audio.onplay = () => notifyListeners();
@@ -233,7 +242,7 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
     audio.onerror = (e) => {
       console.warn("Audio playback error, falling back to speech synthesis:", e);
       stopAudio();
-      fallbackSpeechSynthesis(text, lang, messageId);
+      fallbackSpeechSynthesis(text, lang, messageId, null, preferredSpeechRate || 1.0);
     };
 
     await audio.play();
@@ -241,7 +250,7 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
     return true;
   } catch (err) {
     console.warn("Natural neural TTS unavailable, using browser speech synthesis fallback:", err.message);
-    fallbackSpeechSynthesis(text, lang, messageId);
+    fallbackSpeechSynthesis(text, lang, messageId, null, preferredSpeechRate || 1.0);
     return false;
   }
 }
@@ -249,10 +258,7 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
 /**
  * Plays neural TTS (/api/tts with 5s timeout) and resolves only when playback finishes
  * (or when interrupted via stopAudio). Automatically falls back to window.speechSynthesis
- * with a safety max-duration timer so the voice loop never freezes.
- *
- * Accepts either playNeuralTTSUntilEnd(text, { lang, messageId, timeoutMs })
- * or playNeuralTTSUntilEnd(text, langString, messageId).
+ * with volume=1, rate=preferredSpeechRate, and a safety max-duration timer so the voice loop never freezes.
  */
 export async function playNeuralTTSUntilEnd(
   text,
@@ -276,10 +282,17 @@ export async function playNeuralTTSUntilEnd(
   const playbackRate =
     Number.isFinite(Number(options.speed)) && Number(options.speed) > 0
       ? Number(options.speed)
-      : preferredSpeechRate;
+      : preferredSpeechRate || 1.0;
 
   activeMessageId = messageId;
   notifyListeners();
+
+  // Clear any stuck browser speechSynthesis queue before starting playback
+  try {
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  } catch (_) {}
 
   return new Promise((resolve) => {
     let settled = false;
@@ -295,7 +308,6 @@ export async function playNeuralTTSUntilEnd(
 
     activeCompletionResolver = finish;
 
-    // Overall safety ceiling based on text length and playback speed so playback can never hang
     const cleanWordCount = stripMarkdownForSpeech(text).split(/\s+/).filter(Boolean).length;
     const maxAudioDurationMs = Math.max(
       15000,
@@ -307,7 +319,7 @@ export async function playNeuralTTSUntilEnd(
         const controller = new AbortController();
         const fetchTimeout = setTimeout(() => controller.abort(), timeoutMs);
 
-        const response = await fetch(`${API_BASE}/api/tts`, {
+        const response = await fetchApi("/api/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text, lang }),
@@ -334,6 +346,7 @@ export async function playNeuralTTSUntilEnd(
         const audio = unlockedAudioEl || new Audio();
         audio.src = blobUrl;
         audio.muted = false;
+        audio.volume = 1;
         audio.defaultPlaybackRate = playbackRate;
         audio.playbackRate = playbackRate;
         currentAudio = audio;
@@ -358,10 +371,16 @@ export async function playNeuralTTSUntilEnd(
             currentAudio.onerror = null;
             currentAudio = null;
           }
-          fallbackSpeechSynthesis(text, lang, messageId, () => {
-            finish({ completed: true, interrupted: false });
-            stopAudio();
-          });
+          fallbackSpeechSynthesis(
+            text,
+            lang,
+            messageId,
+            () => {
+              finish({ completed: true, interrupted: false });
+              stopAudio();
+            },
+            playbackRate
+          );
         };
 
         await audio.play();
@@ -370,16 +389,28 @@ export async function playNeuralTTSUntilEnd(
         if (settled) return;
         clearTimers();
         console.warn("Neural TTS fallback to browser speechSynthesis:", err?.name, err?.message);
-        fallbackSpeechSynthesis(text, lang, messageId, () => {
-          finish({ completed: true, interrupted: false });
-          stopAudio();
-        });
+        fallbackSpeechSynthesis(
+          text,
+          lang,
+          messageId,
+          () => {
+            finish({ completed: true, interrupted: false });
+            stopAudio();
+          },
+          playbackRate
+        );
       }
     })();
   });
 }
 
-function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone = null) {
+function fallbackSpeechSynthesis(
+  text,
+  lang = "en-IN",
+  messageId = null,
+  onDone = null,
+  rateOverride = null
+) {
   if (!window.speechSynthesis) {
     onDone?.();
     return;
@@ -391,10 +422,17 @@ function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone 
     return;
   }
 
-  // Keep utterances concise if extraordinarily long and add safety max-duration timer
+  const rate =
+    Number.isFinite(Number(rateOverride)) && Number(rateOverride) > 0
+      ? Number(rateOverride)
+      : preferredSpeechRate || 1.0;
+
   const spokenText = cleanText.length > 1500 ? `${cleanText.slice(0, 1500)}...` : cleanText;
   const wordCount = spokenText.split(/\s+/).filter(Boolean).length;
-  const safetyMs = Math.max(10000, Math.min(75000, wordCount * 700 + 4000));
+  const safetyMs = Math.max(
+    10000,
+    Math.min(75000, Math.round((wordCount * 700) / rate) + 4000)
+  );
 
   let doneCalled = false;
   const completeOnce = () => {
@@ -410,15 +448,15 @@ function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone 
 
   try {
     window.speechSynthesis.cancel();
-  } catch (_) { }
+  } catch (_) {}
 
   const utterance = new SpeechSynthesisUtterance(spokenText);
   const hasTamil = /[\u0B80-\u0BFF]/.test(spokenText);
   const targetLang = hasTamil || (lang && lang.startsWith("ta")) ? "ta-IN" : "en-IN";
   utterance.lang = targetLang;
-  utterance.rate = preferredSpeechRate;
+  utterance.volume = 1;
+  utterance.rate = rate;
 
-  // Pick matching voice if browser voices are loaded, else leave default
   try {
     const voices = window.speechSynthesis.getVoices() || [];
     const matchedVoice =
@@ -429,32 +467,33 @@ function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone 
     if (matchedVoice) {
       utterance.voice = matchedVoice;
     }
-  } catch (_) { }
+  } catch (_) {}
 
   activeMessageId = messageId || "global";
   utterance.onstart = () => notifyListeners();
   utterance.onend = () => completeOnce();
   utterance.onerror = () => completeOnce();
 
-  // Chrome speechSynthesis watchdog (prevents Chrome pause bug on >15s speech)
   activeSynthKeepAlive = setInterval(() => {
     try {
       if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
         window.speechSynthesis.pause();
         window.speechSynthesis.resume();
       }
-    } catch (_) { }
+    } catch (_) {}
   }, 10000);
 
-  // Safety max-duration timer so the voice loop NEVER freezes if browser drops onend
   activeSafetyTimer = setTimeout(() => {
     completeOnce();
   }, safetyMs);
 
-  try {
-    window.speechSynthesis.speak(utterance);
-    notifyListeners();
-  } catch (_) {
-    completeOnce();
-  }
+  // Brief 60ms delay after cancel() prevents Chrome from cancelling the newly queued utterance
+  activeSynthStartTimer = setTimeout(() => {
+    try {
+      window.speechSynthesis.speak(utterance);
+      notifyListeners();
+    } catch (_) {
+      completeOnce();
+    }
+  }, 60);
 }

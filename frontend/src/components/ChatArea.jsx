@@ -703,6 +703,7 @@ export default function ChatArea({
               {/* Emerald Circular Send Button or ChatGPT-Style Voice Waveform Button */}
               {input.trim() || selectedFile ? (
                 <button
+                  type="button"
                   className={`command-send-btn active ${appMode === "study" ? "study-send" : ""}`}
                   onClick={handleSend}
                   disabled={isLoading || voiceStatus === "processing" || isParsing}

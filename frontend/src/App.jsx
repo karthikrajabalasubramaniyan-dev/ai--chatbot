@@ -4,7 +4,7 @@ import ChatArea from "./components/ChatArea";
 import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
 import VexaVoiceAgent from "./components/VexaVoiceAgent";
 import { playNeuralTTS, stopAudio, setPreferredVoiceLang, setPreferredSpeechRate } from "./utils/audioService";
-import { API_BASE } from "./utils/apiConfig";
+import { API_BASE, fetchApi } from "./utils/apiConfig";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -556,8 +556,14 @@ export default function App() {
     modelOverride,
     liveWeb = true
   ) => {
-    if (!text.trim() || !verifiedUid) return;
-    const requestUid = verifiedUid;
+    const cleanText = (text || "").trim();
+    const requestUid = verifiedUid || auth.currentUser?.uid;
+    if ((!cleanText && !attachment) || !requestUid) {
+      if (!requestUid) {
+        console.warn("handleSendMessage aborted: missing authenticated user.");
+      }
+      return;
+    }
     incrementDailyUsage(requestUid);
 
     const isImage = attachment && attachment.mimeType?.startsWith("image/");
@@ -570,11 +576,14 @@ export default function App() {
 
     const userContent = attachment
       ? isImage
-        ? text
-          ? text
+        ? cleanText
+          ? cleanText
           : `[Analyzing Image: ${attachment.fileName}]`
-        : `📎 **Document**: ${attachment.fileName}\n\n${text}`
-      : text;
+        : `📎 **Document**: ${attachment.fileName}\n\n${cleanText}`
+      : cleanText;
+
+    const effectivePromptText =
+      cleanText || (attachment ? `Please analyze ${attachment.fileName || "this attachment"}.` : "");
 
     const userMessage = {
       id: Date.now().toString(),
@@ -596,7 +605,10 @@ export default function App() {
       newConv = {
         id: targetConvId,
         userId: requestUid,
-        title: text.length > 30 ? text.substring(0, 30) + "..." : text,
+        title:
+          (cleanText || attachment?.fileName || "New Chat").length > 30
+            ? (cleanText || attachment?.fileName || "New Chat").substring(0, 30) + "..."
+            : cleanText || attachment?.fileName || "New Chat",
         messages: [userMessage],
         createdAt: new Date().toISOString()
       };
@@ -627,7 +639,7 @@ export default function App() {
 
     try {
       const activeConv = updatedConversations.find((c) => c.id === targetConvId);
-      const apiHistory = activeConv.messages.slice(0, -1).slice(-20).map((m) => ({
+      const apiHistory = (activeConv?.messages || []).slice(0, -1).slice(-20).map((m) => ({
         role: m.role,
         content: m.content
       }));
@@ -638,9 +650,9 @@ export default function App() {
         effectiveModel === "groq-oss" ||
         effectiveModel === "hf" ||
         effectiveModel === "huggingface";
-      const targetEndpoint = isGroq ? GROQ_CHAT_URL : BACKEND_URL;
+      const endpointPath = isGroq ? "/api/groq-chat" : "/api/v1/chat";
 
-      let promptMessage = text;
+      let promptMessage = effectivePromptText;
       let payloadAttachment = null;
 
       if (attachment) {
@@ -657,7 +669,7 @@ export default function App() {
             fileName: attachment.fileName
           };
         } else {
-          promptMessage = `[Document Context: ${attachment.fileName}]\n---\nDOCUMENT TEXT:\n${attachment.extractedText || "No text extracted."}\n---\nUser Question:\n${text}`;
+          promptMessage = `[Document Context: ${attachment.fileName}]\n---\nDOCUMENT TEXT:\n${attachment.extractedText || "No text extracted."}\n---\nUser Question:\n${effectivePromptText}`;
         }
       }
 
@@ -684,7 +696,7 @@ export default function App() {
         preferredLanguage
       };
 
-      const response = await fetch(targetEndpoint, {
+      const response = await fetchApi(endpointPath, {
         method: "POST",
         headers: getAuthHeaders(requestUid),
         body: JSON.stringify(requestPayload)
@@ -737,30 +749,29 @@ export default function App() {
         playNeuralTTS(data.response, ttsLang, aiMessage.id);
       }
     } catch (error) {
-      if (activeUidRef.current !== requestUid) return;
       console.error("AI chat error:", error);
-      const errorMessage = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: `⚠️ **AI Service Error**\n\n${error.message || "Failed to generate AI response. Please verify your connection or model settings."}`,
-        timestamp: new Date().toISOString()
-      };
-
-      setConversations((prev) => {
-        const target = prev.find((c) => c.id === targetConvId);
-        if (!target) return prev;
-        const updated = {
-          ...target,
-          userId: requestUid,
-          messages: [...target.messages, errorMessage]
-        };
-        saveConversationToBackend(updated, requestUid);
-        return prev.map((c) => (c.id === targetConvId ? updated : c));
-      });
-    } finally {
       if (activeUidRef.current === requestUid) {
-        setIsLoading(false);
+        const errorMessage = {
+          id: (Date.now() + 1).toString(),
+          role: "assistant",
+          content: `⚠️ **AI Service Error**\n\n${error.message || "Failed to generate AI response. Please verify your connection or try again."}`,
+          timestamp: new Date().toISOString()
+        };
+
+        setConversations((prev) => {
+          const target = prev.find((c) => c.id === targetConvId);
+          if (!target) return prev;
+          const updated = {
+            ...target,
+            userId: requestUid,
+            messages: [...target.messages, errorMessage]
+          };
+          saveConversationToBackend(updated, requestUid);
+          return prev.map((c) => (c.id === targetConvId ? updated : c));
+        });
       }
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -841,7 +852,7 @@ export default function App() {
           }
         : null;
 
-      const response = await fetch(STUDY_AGENT_URL, {
+      const response = await fetchApi("/api/study-agent", {
         method: "POST",
         headers: getAuthHeaders(requestUid),
         body: JSON.stringify({
@@ -912,9 +923,7 @@ export default function App() {
         return prev.map((c) => (c.id === targetConvId ? updated : c));
       });
     } finally {
-      if (activeUidRef.current === requestUid) {
-        setIsLoading(false);
-      }
+      setIsLoading(false);
     }
   };
 

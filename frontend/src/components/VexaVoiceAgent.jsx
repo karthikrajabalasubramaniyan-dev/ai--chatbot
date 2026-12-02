@@ -1,13 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Mic, MicOff, X, Globe, Sparkles } from "lucide-react";
 import { playNeuralTTSUntilEnd, stopAudio } from "../utils/audioService";
-import { API_BASE } from "../utils/apiConfig";
+import { fetchApi } from "../utils/apiConfig";
 
 const SILENCE_DURATION_MS = 1600;
 const SPEECH_RMS_THRESHOLD = 0.015;
-const BARGE_IN_RMS_THRESHOLD = 0.048;
-const BARGE_IN_GRACE_MS = 450;
-const BARGE_IN_CONSECUTIVE_FRAMES = 3;
 const MAX_RECORDING_MS = 30000;
 const TRANSCRIBE_TIMEOUT_MS = 10000;
 
@@ -34,12 +31,6 @@ function formatLanguageBadge(lang) {
   return "Auto / Tanglish / Tamil";
 }
 
-function isLocalHostname() {
-  if (typeof window === "undefined") return true;
-  const h = window.location.hostname;
-  return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
-}
-
 export default function VexaVoiceAgent({
   isOpen,
   onClose,
@@ -60,7 +51,6 @@ export default function VexaVoiceAgent({
   const [aiCaption, setAiCaption] = useState("");
   const [statusNotice, setStatusNotice] = useState("");
 
-  // Refs for clean async lifecycle without stale closures
   const isActiveRef = useRef(false);
   const isMutedRef = useRef(false);
   const agentStateRef = useRef("listening");
@@ -68,11 +58,9 @@ export default function VexaVoiceAgent({
   const audioCtxRef = useRef(null);
   const analyserRef = useRef(null);
   const mediaRecorderRef = useRef(null);
-  const speechRecRef = useRef(null);
-  const browserTranscriptRef = useRef("");
+  const fallbackRecRef = useRef(null);
   const audioChunksRef = useRef([]);
   const rafIdRef = useRef(null);
-  const bargeInRafRef = useRef(null);
   const retryTimerRef = useRef(null);
   const discardRecordingRef = useRef(false);
   const speechDetectedRef = useRef(false);
@@ -96,65 +84,26 @@ export default function VexaVoiceAgent({
     }
   }, [isOpen, conversation?.id]);
 
-  const stopBrowserSpeechRecognition = useCallback(() => {
-    if (speechRecRef.current) {
-      try {
-        speechRecRef.current.onresult = null;
-        speechRecRef.current.onerror = null;
-        speechRecRef.current.onend = null;
-        speechRecRef.current.stop();
-      } catch (_) { }
-      speechRecRef.current = null;
+  // Mute or unmute mic input tracks cleanly without tearing down AudioContext
+  const setMicTracksEnabled = useCallback((enabled) => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getAudioTracks().forEach((track) => {
+        track.enabled = enabled;
+      });
     }
   }, []);
 
-  const startBrowserSpeechRecognition = useCallback(() => {
-    stopBrowserSpeechRecognition();
-    browserTranscriptRef.current = "";
-
-    const SpeechRecognitionCtor =
-      typeof window !== "undefined" &&
-      (window.SpeechRecognition || window.webkitSpeechRecognition);
-
-    if (!SpeechRecognitionCtor) return;
-
-    try {
-      const rec = new SpeechRecognitionCtor();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = preferredLanguage === "tamil" ? "ta-IN" : "en-IN";
-
-      let finalized = "";
-      rec.onresult = (event) => {
-        let interim = "";
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const piece = event.results[i]?.[0]?.transcript || "";
-          if (event.results[i].isFinal) {
-            finalized = `${finalized} ${piece}`.trim();
-          } else {
-            interim = `${interim} ${piece}`.trim();
-          }
-        }
-        const combined = `${finalized} ${interim}`.trim();
-        if (combined) {
-          browserTranscriptRef.current = combined;
-        }
-      };
-
-      rec.onerror = () => {
-        // Silently ignore (e.g. no-speech / audio-capture on mobile) so MediaRecorder continues unaffected
-      };
-
-      rec.onend = () => {
-        speechRecRef.current = null;
-      };
-
-      rec.start();
-      speechRecRef.current = rec;
-    } catch (_) {
-      speechRecRef.current = null;
+  const stopFallbackRecognition = useCallback(() => {
+    if (fallbackRecRef.current) {
+      try {
+        fallbackRecRef.current.onresult = null;
+        fallbackRecRef.current.onerror = null;
+        fallbackRecRef.current.onend = null;
+        fallbackRecRef.current.stop();
+      } catch (_) {}
+      fallbackRecRef.current = null;
     }
-  }, [preferredLanguage, stopBrowserSpeechRecognition]);
+  }, []);
 
   const stopVadAndRecorder = useCallback(
     (discard = true) => {
@@ -162,25 +111,21 @@ export default function VexaVoiceAgent({
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
-      if (bargeInRafRef.current) {
-        cancelAnimationFrame(bargeInRafRef.current);
-        bargeInRafRef.current = null;
-      }
       if (retryTimerRef.current) {
         clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
       }
-      stopBrowserSpeechRecognition();
+      stopFallbackRecognition();
       discardRecordingRef.current = discard;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         try {
           mediaRecorderRef.current.stop();
-        } catch (_) { }
+        } catch (_) {}
       }
       mediaRecorderRef.current = null;
       setAudioLevel(0);
     },
-    [stopBrowserSpeechRecognition]
+    [stopFallbackRecognition]
   );
 
   const teardownAllAudioResources = useCallback(() => {
@@ -192,7 +137,7 @@ export default function VexaVoiceAgent({
       mediaStreamRef.current.getTracks().forEach((t) => {
         try {
           t.stop();
-        } catch (_) { }
+        } catch (_) {}
       });
       mediaStreamRef.current = null;
     }
@@ -200,7 +145,7 @@ export default function VexaVoiceAgent({
     if (audioCtxRef.current) {
       try {
         audioCtxRef.current.close();
-      } catch (_) { }
+      } catch (_) {}
       audioCtxRef.current = null;
     }
     analyserRef.current = null;
@@ -222,6 +167,8 @@ export default function VexaVoiceAgent({
       mediaStreamRef.current = stream;
     }
 
+    setMicTracksEnabled(true);
+
     if (!audioCtxRef.current) {
       const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
       const ctx = new AudioContextCtor();
@@ -238,25 +185,7 @@ export default function VexaVoiceAgent({
     } else if (audioCtxRef.current.state === "suspended") {
       await audioCtxRef.current.resume();
     }
-  }, []);
-
-  /**
-   * Calls backend fetch with automatic same-origin fallback in production
-   * if a configured remote VITE_API_URL is unreachable ("Failed to fetch").
-   */
-  const fetchWithOriginFallback = useCallback(async (path, init) => {
-    const primaryUrl = `${API_BASE}${path}`;
-    try {
-      return await fetch(primaryUrl, init);
-    } catch (err) {
-      const sameOrigin =
-        typeof window !== "undefined" ? window.location.origin.replace(/\/+$/, "") : "";
-      if (!isLocalHostname() && sameOrigin && sameOrigin !== API_BASE) {
-        return await fetch(`${sameOrigin}${path}`, init);
-      }
-      throw err;
-    }
-  }, []);
+  }, [setMicTracksEnabled]);
 
   const scheduleAutoRetryToListen = useCallback((noticeMsg = "") => {
     if (!isActiveRef.current || isMutedRef.current) return;
@@ -271,21 +200,72 @@ export default function VexaVoiceAgent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const transcribeWithFallback = useCallback(
-    async (audioBlob, browserFallbackText) => {
-      const buildFormData = () => {
-        const fd = new FormData();
-        fd.append("file", audioBlob, "voice-turn.webm");
-        if (preferredLanguage === "tamil") {
-          fd.append("language", "ta-IN");
-        } else if (preferredLanguage === "english") {
-          fd.append("language", "en-US");
-        }
-        if (userId) {
-          fd.append("userId", userId);
-        }
-        return fd;
+  /**
+   * Invoked ONLY if backend /api/transcribe fails — never concurrently with MediaRecorder.
+   */
+  const trySpeechRecognitionFallback = useCallback(() => {
+    const SpeechRecognitionCtor =
+      typeof window !== "undefined" &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+    if (!SpeechRecognitionCtor || !isActiveRef.current || isMutedRef.current) {
+      return Promise.resolve("");
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let captured = "";
+      const finish = (text) => {
+        if (settled) return;
+        settled = true;
+        stopFallbackRecognition();
+        resolve((text || "").trim());
       };
+
+      try {
+        const rec = new SpeechRecognitionCtor();
+        rec.continuous = false;
+        rec.interimResults = true;
+        rec.lang = preferredLanguage === "tamil" ? "ta-IN" : "en-IN";
+
+        const guardTimer = setTimeout(() => finish(captured), 4500);
+
+        rec.onresult = (ev) => {
+          let text = "";
+          for (let i = 0; i < ev.results.length; i++) {
+            text = `${text} ${ev.results[i]?.[0]?.transcript || ""}`.trim();
+          }
+          if (text) captured = text;
+        };
+        rec.onerror = () => {
+          clearTimeout(guardTimer);
+          finish(captured);
+        };
+        rec.onend = () => {
+          clearTimeout(guardTimer);
+          finish(captured);
+        };
+
+        fallbackRecRef.current = rec;
+        rec.start();
+      } catch (_) {
+        finish("");
+      }
+    });
+  }, [preferredLanguage, stopFallbackRecognition]);
+
+  const transcribeAudioTurn = useCallback(
+    async (audioBlob) => {
+      const fd = new FormData();
+      fd.append("file", audioBlob, "voice-turn.webm");
+      if (preferredLanguage === "tamil") {
+        fd.append("language", "ta-IN");
+      } else if (preferredLanguage === "english") {
+        fd.append("language", "en-US");
+      }
+      if (userId) {
+        fd.append("userId", userId);
+      }
 
       const headers = userId ? { "X-User-Id": userId } : undefined;
 
@@ -293,10 +273,10 @@ export default function VexaVoiceAgent({
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
 
-        const sttRes = await fetchWithOriginFallback("/api/transcribe", {
+        const sttRes = await fetchApi("/api/transcribe", {
           method: "POST",
           headers,
-          body: buildFormData(),
+          body: fd,
           signal: controller.signal
         });
         clearTimeout(timeoutId);
@@ -307,22 +287,23 @@ export default function VexaVoiceAgent({
           if (backendText) {
             return backendText;
           }
+          return "";
         }
       } catch (err) {
-        console.warn("Backend /api/transcribe fallback triggered:", err?.message);
+        console.warn("Backend /api/transcribe failed, falling back to browser SpeechRecognition:", err?.message);
       }
 
-      // Automatic Web Speech Recognition fallback when backend transcribe fails or returns empty
-      return (browserFallbackText || "").trim();
+      // Only invoke browser SpeechRecognition if /api/transcribe failed
+      return await trySpeechRecognitionFallback();
     },
-    [fetchWithOriginFallback, preferredLanguage, userId]
+    [preferredLanguage, trySpeechRecognitionFallback, userId]
   );
 
   const processRecordedTurn = useCallback(
-    async (audioBlob, browserFallbackText = "") => {
+    async (audioBlob) => {
       if (!isActiveRef.current || isMutedRef.current) return;
 
-      if ((!audioBlob || audioBlob.size < 1000) && !browserFallbackText.trim()) {
+      if (!audioBlob || audioBlob.size < 1000) {
         startListeningCycle();
         return;
       }
@@ -331,12 +312,11 @@ export default function VexaVoiceAgent({
       setStatusNotice("");
 
       try {
-        const transcript = await transcribeWithFallback(audioBlob, browserFallbackText);
+        const transcript = await transcribeAudioTurn(audioBlob);
 
         if (!isActiveRef.current) return;
 
         if (!transcript) {
-          // Neither Whisper nor Web Speech captured words -> gracefully auto-retry back to Listening...
           scheduleAutoRetryToListen("Didn't catch that — listening again...");
           return;
         }
@@ -358,7 +338,7 @@ export default function VexaVoiceAgent({
 
         const recentHistory = sessionTurnHistoryRef.current.slice(-16);
 
-        const chatRes = await fetchWithOriginFallback(endpointPath, {
+        const chatRes = await fetchApi(endpointPath, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -411,58 +391,15 @@ export default function VexaVoiceAgent({
 
         if (!isActiveRef.current) return;
 
-        // Speak response via neural TTS (Pallavi Tamil / Tanglish or English, with 5s timeout & speechSynthesis fallback)
+        // Mute mic stream while VEXA speaks so speaker output cannot cause echo self-cancellation
+        setMicTracksEnabled(false);
         updateState("speaking");
+
         const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
         const ttsLang =
           hasTamil || preferredLanguage === "tamil"
             ? "ta-IN"
             : voiceSettings?.voice || "ta-IN";
-
-        const bargeInEnabled = voiceSettings?.bargeIn !== false;
-        if (bargeInEnabled && analyserRef.current) {
-          const analyser = analyserRef.current;
-          const bufferLen = analyser.fftSize;
-          const dataArray = new Uint8Array(bufferLen);
-          const speakingStartedAt = performance.now();
-          let consecutiveHotFrames = 0;
-
-          const monitorBargeIn = () => {
-            if (
-              !isActiveRef.current ||
-              isMutedRef.current ||
-              agentStateRef.current !== "speaking"
-            ) {
-              return;
-            }
-
-            if (performance.now() - speakingStartedAt > BARGE_IN_GRACE_MS) {
-              analyser.getByteTimeDomainData(dataArray);
-              let sumSq = 0;
-              for (let i = 0; i < bufferLen; i++) {
-                const norm = (dataArray[i] - 128) / 128;
-                sumSq += norm * norm;
-              }
-              const rms = Math.sqrt(sumSq / bufferLen);
-              if (rms > BARGE_IN_RMS_THRESHOLD) {
-                consecutiveHotFrames += 1;
-              } else {
-                consecutiveHotFrames = 0;
-              }
-
-              if (consecutiveHotFrames >= BARGE_IN_CONSECUTIVE_FRAMES) {
-                bargeInRafRef.current = null;
-                stopAudio();
-                startListeningCycle();
-                return;
-              }
-            }
-
-            bargeInRafRef.current = requestAnimationFrame(monitorBargeIn);
-          };
-
-          bargeInRafRef.current = requestAnimationFrame(monitorBargeIn);
-        }
 
         const playbackResult = await playNeuralTTSUntilEnd(replyText, {
           lang: ttsLang,
@@ -471,22 +408,17 @@ export default function VexaVoiceAgent({
           speed: Number(voiceSettings?.speed) || 1.0
         });
 
-        if (bargeInRafRef.current) {
-          cancelAnimationFrame(bargeInRafRef.current);
-          bargeInRafRef.current = null;
-        }
-
-        if (
-          isActiveRef.current &&
-          !isMutedRef.current &&
-          playbackResult?.completed &&
-          !playbackResult?.interrupted
-        ) {
-          startListeningCycle();
+        // Re-enable mic stream right after TTS finishes and resume Listening...
+        if (isActiveRef.current && !isMutedRef.current) {
+          setMicTracksEnabled(true);
+          if (playbackResult?.completed && !playbackResult?.interrupted) {
+            startListeningCycle();
+          }
         }
       } catch (err) {
         if (!isActiveRef.current) return;
         console.warn("Voice turn transient issue, auto-retrying:", err?.message);
+        setMicTracksEnabled(true);
         scheduleAutoRetryToListen("Connection hiccup — listening again...");
       }
     },
@@ -499,8 +431,8 @@ export default function VexaVoiceAgent({
       preferredLanguage,
       voiceSettings,
       onAppendVoiceTurn,
-      fetchWithOriginFallback,
-      transcribeWithFallback,
+      setMicTracksEnabled,
+      transcribeAudioTurn,
       scheduleAutoRetryToListen
     ]
   );
@@ -515,8 +447,6 @@ export default function VexaVoiceAgent({
     try {
       await ensureMicAndAnalyser();
       if (!isActiveRef.current || isMutedRef.current) return;
-
-      startBrowserSpeechRecognition();
 
       const stream = mediaStreamRef.current;
       const mimeOptions = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
@@ -544,14 +474,11 @@ export default function VexaVoiceAgent({
         }
         setAudioLevel(0);
 
-        const capturedFallbackText = browserTranscriptRef.current.trim();
-        stopBrowserSpeechRecognition();
-
         const shouldDiscard =
           discardRecordingRef.current ||
           !isActiveRef.current ||
           isMutedRef.current ||
-          (!speechDetectedRef.current && !capturedFallbackText);
+          !speechDetectedRef.current;
 
         if (shouldDiscard) {
           audioChunksRef.current = [];
@@ -562,7 +489,7 @@ export default function VexaVoiceAgent({
           type: supportedMime || "audio/webm"
         });
         audioChunksRef.current = [];
-        processRecordedTurn(blob, capturedFallbackText);
+        processRecordedTurn(blob);
       };
 
       mediaRecorderRef.current = recorder;
@@ -592,14 +519,9 @@ export default function VexaVoiceAgent({
         setAudioLevel(scaledLevel);
 
         const now = performance.now();
-        if (rms > SPEECH_RMS_THRESHOLD || browserTranscriptRef.current.trim().length > 0) {
-          if (rms > SPEECH_RMS_THRESHOLD) {
-            speechDetectedRef.current = true;
-            lastSpeechAtRef.current = now;
-          } else if (!speechDetectedRef.current && browserTranscriptRef.current.trim().length > 0) {
-            speechDetectedRef.current = true;
-            lastSpeechAtRef.current = now;
-          }
+        if (rms > SPEECH_RMS_THRESHOLD) {
+          speechDetectedRef.current = true;
+          lastSpeechAtRef.current = now;
         }
 
         const elapsedSinceSpeech = now - lastSpeechAtRef.current;
@@ -624,13 +546,7 @@ export default function VexaVoiceAgent({
       setStatusNotice(err.message || "Microphone access denied or unavailable.");
       updateState("error");
     }
-  }, [
-    ensureMicAndAnalyser,
-    processRecordedTurn,
-    startBrowserSpeechRecognition,
-    stopBrowserSpeechRecognition,
-    stopVadAndRecorder
-  ]);
+  }, [ensureMicAndAnalyser, processRecordedTurn, stopVadAndRecorder]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -658,17 +574,21 @@ export default function VexaVoiceAgent({
 
     if (nextMuted) {
       stopVadAndRecorder(true);
+      setMicTracksEnabled(false);
       stopAudio();
       updateState("muted");
     } else {
+      setMicTracksEnabled(true);
       startListeningCycle();
     }
   };
 
+  // Tap-to-Interrupt when speaking, Tap-to-Send during listening, or unmute when muted
   const handleOrbTap = () => {
     if (agentStateRef.current === "speaking") {
       stopAudio();
       if (!isMutedRef.current) {
+        setMicTracksEnabled(true);
         startListeningCycle();
       }
     } else if (agentStateRef.current === "muted") {
@@ -766,7 +686,7 @@ export default function VexaVoiceAgent({
         <div className="vexa-voice-status-text">{statusLabel}</div>
 
         {agentState === "speaking" && (
-          <div className="vexa-voice-interrupt-hint">Tap orb or speak to interrupt</div>
+          <div className="vexa-voice-interrupt-hint">Tap orb to interrupt</div>
         )}
         {agentState === "listening" && (
           <div className="vexa-voice-interrupt-hint">Tap orb anytime to send now</div>
