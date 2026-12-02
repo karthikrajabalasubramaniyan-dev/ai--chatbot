@@ -6,6 +6,9 @@ const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 const SILENCE_DURATION_MS = 1600;
 const SPEECH_RMS_THRESHOLD = 0.015;
+const BARGE_IN_RMS_THRESHOLD = 0.048;
+const BARGE_IN_GRACE_MS = 450;
+const BARGE_IN_CONSECUTIVE_FRAMES = 3;
 const MAX_RECORDING_MS = 30000;
 
 function formatModelBadge(model) {
@@ -61,6 +64,7 @@ export default function VexaVoiceAgent({
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const rafIdRef = useRef(null);
+  const bargeInRafRef = useRef(null);
   const discardRecordingRef = useRef(false);
   const speechDetectedRef = useRef(false);
   const lastSpeechAtRef = useRef(0);
@@ -88,6 +92,10 @@ export default function VexaVoiceAgent({
     if (rafIdRef.current) {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
+    }
+    if (bargeInRafRef.current) {
+      cancelAnimationFrame(bargeInRafRef.current);
+      bargeInRafRef.current = null;
     }
     discardRecordingRef.current = discard;
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
@@ -221,6 +229,8 @@ export default function VexaVoiceAgent({
             ? "openai/gpt-oss-20b"
             : "llama-3.3-70b-versatile";
 
+        const recentHistory = sessionTurnHistoryRef.current.slice(-16);
+
         const chatRes = await fetch(endpoint, {
           method: "POST",
           headers: {
@@ -230,10 +240,12 @@ export default function VexaVoiceAgent({
           body: JSON.stringify({
             userId,
             message: transcript,
-            history: sessionTurnHistoryRef.current.slice(-12),
+            history: recentHistory,
+            messages: recentHistory,
             session_id: activeSessionIdRef.current || "",
             model: isGroq ? groqModelParam : selectedModel,
             liveWeb: true,
+            isVoiceTurn: true,
             customInstructions,
             gemSystemPrompt,
             preferredLanguage
@@ -281,11 +293,63 @@ export default function VexaVoiceAgent({
             ? "ta-IN"
             : voiceSettings?.voice || "ta-IN";
 
+        // Hands-Free Voice Barge-In monitor while VEXA is speaking
+        const bargeInEnabled = voiceSettings?.bargeIn !== false;
+        if (bargeInEnabled && analyserRef.current) {
+          const analyser = analyserRef.current;
+          const bufferLen = analyser.fftSize;
+          const dataArray = new Uint8Array(bufferLen);
+          const speakingStartedAt = performance.now();
+          let consecutiveHotFrames = 0;
+
+          const monitorBargeIn = () => {
+            if (
+              !isActiveRef.current ||
+              isMutedRef.current ||
+              agentStateRef.current !== "speaking"
+            ) {
+              return;
+            }
+
+            if (performance.now() - speakingStartedAt > BARGE_IN_GRACE_MS) {
+              analyser.getByteTimeDomainData(dataArray);
+              let sumSq = 0;
+              for (let i = 0; i < bufferLen; i++) {
+                const norm = (dataArray[i] - 128) / 128;
+                sumSq += norm * norm;
+              }
+              const rms = Math.sqrt(sumSq / bufferLen);
+              if (rms > BARGE_IN_RMS_THRESHOLD) {
+                consecutiveHotFrames += 1;
+              } else {
+                consecutiveHotFrames = 0;
+              }
+
+              if (consecutiveHotFrames >= BARGE_IN_CONSECUTIVE_FRAMES) {
+                bargeInRafRef.current = null;
+                stopAudio();
+                startListeningCycle();
+                return;
+              }
+            }
+
+            bargeInRafRef.current = requestAnimationFrame(monitorBargeIn);
+          };
+
+          bargeInRafRef.current = requestAnimationFrame(monitorBargeIn);
+        }
+
         const playbackResult = await playNeuralTTSUntilEnd(replyText, {
           lang: ttsLang,
           messageId: `voice-${Date.now()}`,
-          timeoutMs: 5000
+          timeoutMs: 5000,
+          speed: Number(voiceSettings?.speed) || 1.0
         });
+
+        if (bargeInRafRef.current) {
+          cancelAnimationFrame(bargeInRafRef.current);
+          bargeInRafRef.current = null;
+        }
 
         // Once TTS finishes naturally, loop back to Listening for hands-free conversation
         if (

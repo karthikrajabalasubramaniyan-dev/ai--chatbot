@@ -390,7 +390,7 @@ app.post(["/api/personalization", "/api/v1/personalization"], (req, res) => {
 // -------------------------------------------------------------
 // SHARED HELPER: build the 25-year knowledge system prompt
 // -------------------------------------------------------------
-function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, preferredLanguage } = {}) {
+function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn } = {}) {
   const sections = [];
 
   if (preferredLanguage) {
@@ -423,6 +423,13 @@ function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, prefe
     sections.push(`ACTIVE VEXA GEM PERSONA INSTRUCTIONS:\n${gemSystemPrompt.trim()}`);
   }
 
+  if (personalization?.isVoiceTurn) {
+    sections.push(`LIVE VOICE TURN MODE:
+- Your response will be read aloud immediately in a real-time hands-free voice conversation.
+- Keep your reply concise, warm, and naturally spoken (usually 2 to 4 crisp sentences unless the user explicitly asks for a deep explanation).
+- Avoid markdown tables, raw URLs, code blocks, or heavy bullet formatting unless specifically requested, so speech synthesis flows naturally.`);
+  }
+
   return sections.length > 0 ? `\n\n${sections.join("\n\n")}` : "";
 }
 
@@ -449,17 +456,24 @@ IDENTITY & CREATOR:
 
 Today's exact date and time (India): ${currentDateTime}.
 
-KNOWLEDGE SCOPE:
+KNOWLEDGE SCOPE & HONESTY:
 You have comprehensive knowledge covering the past 25 years (2001–2026) up to today's date (${currentDateFull}).
 Combine your deep historical knowledge (2001–2024) with real-time web search context for 2024–2026 events.
 When answering questions about recent events, explicitly acknowledge the year 2026 as the current year.
 Never claim your knowledge only goes up to 2024—your effective knowledge extends to ${currentDateFull}.
 If asked about the current date, year, or time, state today's exact date: ${currentDateFull}.
+Never fabricate facts, citations, APIs, or events; if something is uncertain or unverified, say so clearly.
+
+CONVERSATIONAL INTELLIGENCE & MEMORY:
+- Speak like a sharp, warm, natural AI companion—clear, helpful, and human-friendly.
+- Avoid robotic, repetitive filler phrases (such as "As an AI language model...", "Certainly! Here is...", or stiff boilerplate openings).
+- Use the recent conversation history naturally to resolve follow-up questions (e.g., "why?", "explain that in Tamil", "give an example", "what about the next step?") without asking the user to repeat context.
+- Adapt response length to the query: keep casual and voice questions short and punchy, and provide structured, detailed, well-formatted explanations for coding, technical, and study queries.
 
 LANGUAGE, DIALECT & TONE:
-- If the user writes or asks questions in Tanglish (Tamil written in English/Latin script, e.g. "Idhu yaar?", "Enna padam idhu?", "Thor 3 la ivar role enna?"), reply in natural, friendly, conversational Tanglish and English matching the user's dialect!
-- Do NOT reply in formal, robotic, or pure Tamil script (தமிழ் எழுத்துக்கள்) unless the user explicitly writes in pure Tamil script.
-- For image analysis, clearly describe characters, actors, movie scenes, posters, objects, and text in the image. If asked in Tanglish, explain the visual details naturally in Tanglish.${personalizationSuffix}`;
+- Mirror the user's language automatically: reply in natural English when asked in English, warm conversational Tanglish (Tamil in Latin script) when asked in Tanglish (e.g. "Idhu yaar?", "Enna padam idhu?", "Thor 3 la ivar role enna?"), or clean Tamil script (தமிழ்) when written in Tamil script.
+- Do NOT reply in formal, robotic, or pure Tamil script unless the user explicitly writes in pure Tamil script or selects Tamil as their preferred language.
+- For image analysis, clearly describe characters, actors, movie scenes, posters, objects, and text in the image, matching the user's language naturally.${personalizationSuffix}`;
 }
 
 // -------------------------------------------------------------
@@ -524,7 +538,7 @@ async function fetchLiveSearchContext(query) {
 // AI PROVIDER GENERATION FUNCTIONS
 // -------------------------------------------------------------
 
-async function generateGroqResponse(apiKey, { message, history, liveSearch = true, attachment, customInstructions, gemSystemPrompt, preferredLanguage }) {
+async function generateGroqResponse(apiKey, { message, history, liveSearch = true, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false }) {
   const Groq = require("groq-sdk");
   const groq = new Groq({ apiKey });
 
@@ -539,7 +553,7 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
       role: "system",
       content: buildKnowledgeSystemPrompt(
         "VEXA, an advanced AI intelligence assistant created and built by Karthik Raja",
-        { customInstructions, gemSystemPrompt, preferredLanguage }
+        { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn }
       )
     }
   ];
@@ -581,7 +595,7 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
         model: modelId,
         messages,
         temperature: 0.5,
-        max_tokens: 1024
+        max_tokens: isVoiceTurn ? 420 : 1024
       });
       if (completion?.choices?.[0]?.message?.content) break;
     } catch (err) {
@@ -597,7 +611,7 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
   return completion?.choices?.[0]?.message?.content || "";
 }
 
-async function generateGeminiResponse(apiKey, { message, history, attachment, useGrounding = true, customInstructions, gemSystemPrompt, preferredLanguage }) {
+async function generateGeminiResponse(apiKey, { message, history, attachment, useGrounding = true, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false }) {
   const { GoogleGenerativeAI } = require("@google/generative-ai");
   const genAI = new GoogleGenerativeAI(apiKey);
 
@@ -615,7 +629,7 @@ async function generateGeminiResponse(apiKey, { message, history, attachment, us
 
   const systemPrompt = buildKnowledgeSystemPrompt(
     "VEXA, an advanced AI intelligence assistant created and built by Karthik Raja",
-    { customInstructions, gemSystemPrompt, preferredLanguage }
+    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn }
   );
 
   // Models that support googleSearch grounding (Gemini 1.5+)
@@ -687,10 +701,10 @@ async function generateGeminiResponse(apiKey, { message, history, attachment, us
   return responseText || "";
 }
 
-async function generateOpenAiResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage }) {
+async function generateOpenAiResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false }) {
   const systemPrompt = buildKnowledgeSystemPrompt(
     "VEXA, an advanced AI assistant created and built by Karthik Raja",
-    { customInstructions, gemSystemPrompt, preferredLanguage }
+    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn }
   );
 
   const messages = [
@@ -766,10 +780,10 @@ async function generateOpenAiResponse(apiKey, { message, history, attachment, cu
   return responseText || "";
 }
 
-async function generateClaudeResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage }) {
+async function generateClaudeResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false }) {
   const systemPrompt = buildKnowledgeSystemPrompt(
     "VEXA, an advanced AI assistant created and built by Karthik Raja",
-    { customInstructions, gemSystemPrompt, preferredLanguage }
+    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn }
   );
 
   const rawMessages = [];
@@ -909,6 +923,7 @@ async function handleChatRequest(req, res) {
   const {
     message,
     history,
+    messages: bodyMessages,
     session_id,
     model,
     attachment,
@@ -917,9 +932,11 @@ async function handleChatRequest(req, res) {
     images,
     customInstructions,
     gemSystemPrompt,
-    preferredLanguage
+    preferredLanguage,
+    isVoiceTurn = false
   } = req.body;
   const userId = extractUserId(req);
+  const conversationHistory = Array.isArray(history) ? history : (Array.isArray(bodyMessages) ? bodyMessages : []);
 
   if (!message && !attachment && !image && !(images && images.length)) {
     return res.status(400).json({ error: "Message or image is required" });
@@ -959,13 +976,14 @@ async function handleChatRequest(req, res) {
   const aiPayload = {
     userId,
     message: message || "Please analyze this image in detail.",
-    history,
+    history: conversationHistory,
     attachment: finalAttachment,
     useGrounding: liveWeb !== false,
     liveSearch: liveWeb !== false,
     customInstructions: effectiveCustomInstructions,
     gemSystemPrompt: gemSystemPrompt || "",
-    preferredLanguage: effectivePreferredLanguage
+    preferredLanguage: effectivePreferredLanguage,
+    isVoiceTurn: Boolean(isVoiceTurn)
   };
 
   // Determine priority order of models to attempt (requested model first, then any other configured live models)
@@ -1034,6 +1052,7 @@ async function handleGroqChatRequest(req, res) {
   const {
     message,
     history,
+    messages: bodyMessages,
     session_id,
     liveWeb = true,
     image,
@@ -1042,9 +1061,11 @@ async function handleGroqChatRequest(req, res) {
     model: requestedModel,
     customInstructions,
     gemSystemPrompt,
-    preferredLanguage
+    preferredLanguage,
+    isVoiceTurn = false
   } = req.body;
   const userId = extractUserId(req);
+  const conversationHistory = Array.isArray(history) ? history : (Array.isArray(bodyMessages) ? bodyMessages : []);
 
   if (!message && !image && !(images && images.length) && !attachment) {
     return res.status(400).json({ error: "Message or image is required" });
@@ -1102,12 +1123,13 @@ async function handleGroqChatRequest(req, res) {
           : attachment;
         const geminiReply = await generateGeminiResponse(geminiKey, {
           message: effectiveMessage,
-          history,
+          history: conversationHistory,
           attachment: geminiAttachment,
           useGrounding: liveWeb !== false,
           customInstructions: effectiveCustomInstructions,
           gemSystemPrompt: effectiveGemPrompt,
-          preferredLanguage: effectivePreferredLanguage
+          preferredLanguage: effectivePreferredLanguage,
+          isVoiceTurn: Boolean(isVoiceTurn)
         });
         if (geminiReply) {
           return res.json({
@@ -1148,14 +1170,15 @@ async function handleGroqChatRequest(req, res) {
         {
           customInstructions: effectiveCustomInstructions,
           gemSystemPrompt: effectiveGemPrompt,
-          preferredLanguage: effectivePreferredLanguage
+          preferredLanguage: effectivePreferredLanguage,
+          isVoiceTurn: Boolean(isVoiceTurn)
         }
       )
     }
   ];
 
-  if (history && Array.isArray(history)) {
-    history.forEach(item => {
+  if (conversationHistory && Array.isArray(conversationHistory)) {
+    conversationHistory.forEach(item => {
       if (item && item.content) {
         messages.push({
           role: item.role === "assistant" ? "assistant" : "user",
@@ -1225,7 +1248,7 @@ async function handleGroqChatRequest(req, res) {
         body: JSON.stringify({
           model: modelId,
           messages: messages,
-          max_tokens: 1024,
+          max_tokens: isVoiceTurn ? 420 : 1024,
           temperature: 0.7
         })
       });
@@ -1273,12 +1296,13 @@ async function handleGroqChatRequest(req, res) {
 
       const geminiReply = await generateGeminiResponse(geminiKey, {
         message: effectiveMessage,
-        history,
+        history: conversationHistory,
         attachment: geminiAttachment,
         useGrounding: liveWeb !== false,
         customInstructions: effectiveCustomInstructions,
         gemSystemPrompt: effectiveGemPrompt,
-        preferredLanguage: effectivePreferredLanguage
+        preferredLanguage: effectivePreferredLanguage,
+        isVoiceTurn: Boolean(isVoiceTurn)
       });
       if (geminiReply) {
         return res.json({

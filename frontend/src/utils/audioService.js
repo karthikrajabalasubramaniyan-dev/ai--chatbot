@@ -11,6 +11,7 @@ let currentAudio = null;
 let currentBlobUrl = null;
 let activeMessageId = null;
 let preferredVoiceLang = "en-IN";
+let preferredSpeechRate = 1.0;
 let activeCompletionResolver = null;
 let activeSynthKeepAlive = null;
 let activeSafetyTimer = null;
@@ -22,6 +23,15 @@ export function setPreferredVoiceLang(lang) {
 
 export function getPreferredVoiceLang() {
   return preferredVoiceLang;
+}
+
+export function setPreferredSpeechRate(rate) {
+  const num = Number(rate);
+  preferredSpeechRate = Number.isFinite(num) && num >= 0.7 && num <= 1.6 ? num : 1.0;
+}
+
+export function getPreferredSpeechRate() {
+  return preferredSpeechRate;
 }
 
 /**
@@ -212,6 +222,8 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
     const audio = unlockedAudioEl || new Audio();
     audio.src = blobUrl;
     audio.muted = false;
+    audio.defaultPlaybackRate = preferredSpeechRate;
+    audio.playbackRate = preferredSpeechRate;
     currentAudio = audio;
 
     audio.onplay = () => notifyListeners();
@@ -261,6 +273,10 @@ export async function playNeuralTTSUntilEnd(
   const lang = options.lang || "en-IN";
   const messageId = options.messageId || "global";
   const timeoutMs = options.timeoutMs || 5000;
+  const playbackRate =
+    Number.isFinite(Number(options.speed)) && Number(options.speed) > 0
+      ? Number(options.speed)
+      : preferredSpeechRate;
 
   activeMessageId = messageId;
   notifyListeners();
@@ -279,9 +295,12 @@ export async function playNeuralTTSUntilEnd(
 
     activeCompletionResolver = finish;
 
-    // Overall safety ceiling based on text length so playback can never hang indefinitely
+    // Overall safety ceiling based on text length and playback speed so playback can never hang
     const cleanWordCount = stripMarkdownForSpeech(text).split(/\s+/).filter(Boolean).length;
-    const maxAudioDurationMs = Math.max(15000, Math.min(95000, cleanWordCount * 750 + 6000));
+    const maxAudioDurationMs = Math.max(
+      15000,
+      Math.min(95000, Math.round((cleanWordCount * 750) / playbackRate) + 6000)
+    );
 
     (async () => {
       try {
@@ -315,6 +334,8 @@ export async function playNeuralTTSUntilEnd(
         const audio = unlockedAudioEl || new Audio();
         audio.src = blobUrl;
         audio.muted = false;
+        audio.defaultPlaybackRate = playbackRate;
+        audio.playbackRate = playbackRate;
         currentAudio = audio;
 
         activeSafetyTimer = setTimeout(() => {
@@ -395,7 +416,7 @@ function fallbackSpeechSynthesis(text, lang = "en-IN", messageId = null, onDone 
   const hasTamil = /[\u0B80-\u0BFF]/.test(spokenText);
   const targetLang = hasTamil || (lang && lang.startsWith("ta")) ? "ta-IN" : "en-IN";
   utterance.lang = targetLang;
-  utterance.rate = 1.0;
+  utterance.rate = preferredSpeechRate;
 
   // Pick matching voice if browser voices are loaded, else leave default
   try {

@@ -604,6 +604,60 @@ export default function VexaSettingsModal({
                     <span className="vexa-toggle-thumb" />
                   </button>
                 </div>
+
+                <div className="vexa-setting-divider" />
+
+                <div className="vexa-setting-row">
+                  <div className="vexa-setting-info">
+                    <label htmlFor="vexa-voice-speed-select" className="vexa-setting-label">
+                      Speaking Speed
+                    </label>
+                    <p className="vexa-setting-desc">
+                      Controls playback pace for both neural TTS and browser voice fallback.
+                    </p>
+                  </div>
+                  <select
+                    id="vexa-voice-speed-select"
+                    value={String(voiceSettings?.speed || 1.0)}
+                    onChange={(e) =>
+                      onUpdateVoiceSettings?.({
+                        ...voiceSettings,
+                        speed: Number(e.target.value)
+                      })
+                    }
+                    className="vexa-setting-select"
+                  >
+                    <option value="0.9">0.9x</option>
+                    <option value="1">1.0x Normal</option>
+                    <option value="1.15">1.15x</option>
+                    <option value="1.25">1.25x</option>
+                  </select>
+                </div>
+
+                <div className="vexa-setting-divider" />
+
+                <div className="vexa-setting-row">
+                  <div className="vexa-setting-info">
+                    <span className="vexa-setting-label">Hands-Free Voice Barge-In</span>
+                    <p className="vexa-setting-desc">
+                      Automatically interrupt VEXA and start listening whenever you speak during Live Voice Mode.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={voiceSettings?.bargeIn !== false}
+                    className={`vexa-toggle-switch ${voiceSettings?.bargeIn !== false ? "on" : ""}`}
+                    onClick={() =>
+                      onUpdateVoiceSettings?.({
+                        ...voiceSettings,
+                        bargeIn: voiceSettings?.bargeIn === false
+                      })
+                    }
+                  >
+                    <span className="vexa-toggle-thumb" />
+                  </button>
+                </div>
               </div>
             )}
 

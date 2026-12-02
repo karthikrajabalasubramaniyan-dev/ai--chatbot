@@ -3,7 +3,7 @@ import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
 import VexaVoiceAgent from "./components/VexaVoiceAgent";
-import { playNeuralTTS, stopAudio, setPreferredVoiceLang } from "./utils/audioService";
+import { playNeuralTTS, stopAudio, setPreferredVoiceLang, setPreferredSpeechRate } from "./utils/audioService";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -40,7 +40,7 @@ const PERSONALIZATION_URL = `${API_BASE}/api/personalization`;
 
 const DEFAULT_MEMORY = { aboutYou: "", responseStyle: "" };
 const DEFAULT_GEMS_STATE = { activeGemId: "", customGems: [] };
-const DEFAULT_VOICE_SETTINGS = { voice: "ta-IN", autoRead: false };
+const DEFAULT_VOICE_SETTINGS = { voice: "ta-IN", autoRead: false, speed: 1.0, bargeIn: true };
 
 function getTodayDateKey() {
   return new Date().toISOString().slice(0, 10);
@@ -125,6 +125,7 @@ export default function App() {
     setGemsState(DEFAULT_GEMS_STATE);
     setVoiceSettings(DEFAULT_VOICE_SETTINGS);
     setPreferredVoiceLang(DEFAULT_VOICE_SETTINGS.voice);
+    setPreferredSpeechRate(DEFAULT_VOICE_SETTINGS.speed);
     setDailyUsageCount(0);
     setSharedLinks([]);
     setIsSettingsOpen(false);
@@ -234,10 +235,13 @@ export default function App() {
     const savedVoice = readScopedJson(keys.voice, DEFAULT_VOICE_SETTINGS);
     const resolvedVoice = {
       voice: savedVoice?.voice || "ta-IN",
-      autoRead: Boolean(savedVoice?.autoRead)
+      autoRead: Boolean(savedVoice?.autoRead),
+      speed: Number.isFinite(Number(savedVoice?.speed)) ? Number(savedVoice.speed) : 1.0,
+      bargeIn: savedVoice?.bargeIn !== false
     };
     setVoiceSettings(resolvedVoice);
     setPreferredVoiceLang(resolvedVoice.voice);
+    setPreferredSpeechRate(resolvedVoice.speed);
 
     const savedUsage = parseInt(localStorage.getItem(keys.usageToday) || "0", 10);
     setDailyUsageCount(Number.isFinite(savedUsage) ? savedUsage : 0);
@@ -425,6 +429,7 @@ export default function App() {
 
   useEffect(() => {
     setPreferredVoiceLang(voiceSettings.voice);
+    setPreferredSpeechRate(voiceSettings.speed || 1.0);
     if (!verifiedUid || hydratedUidRef.current !== verifiedUid) return;
     localStorage.setItem(
       getUserStorageKeys(verifiedUid).voice,
@@ -622,7 +627,7 @@ export default function App() {
 
     try {
       const activeConv = updatedConversations.find((c) => c.id === targetConvId);
-      const apiHistory = activeConv.messages.slice(0, -1).map((m) => ({
+      const apiHistory = activeConv.messages.slice(0, -1).slice(-20).map((m) => ({
         role: m.role,
         content: m.content
       }));
@@ -667,6 +672,7 @@ export default function App() {
         userId: requestUid,
         message: promptMessage,
         history: apiHistory,
+        messages: apiHistory,
         session_id: targetConvId,
         model: isGroq ? groqModelParam : effectiveModel,
         attachment: payloadAttachment,
