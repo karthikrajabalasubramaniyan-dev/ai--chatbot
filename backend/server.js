@@ -968,8 +968,8 @@ async function handleChatRequest(req, res) {
     customInstructions !== undefined
       ? customInstructions
       : (savedPers.aboutYou || savedPers.responseStyle
-          ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
-          : null);
+        ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
+        : null);
   const effectivePreferredLanguage = preferredLanguage || savedPers.preferredLanguage || "auto";
 
   const activeModel = (model || settings.defaultModel || "groq").toLowerCase();
@@ -1117,8 +1117,8 @@ async function handleGroqChatRequest(req, res) {
     customInstructions !== undefined
       ? customInstructions
       : (savedPers.aboutYou || savedPers.responseStyle
-          ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
-          : null);
+        ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
+        : null);
   const effectivePreferredLanguage = preferredLanguage || savedPers.preferredLanguage || "auto";
   const effectiveGemPrompt = gemSystemPrompt || "";
 
@@ -1398,6 +1398,264 @@ async function handleGroqChatRequest(req, res) {
 }
 
 app.post(["/api/groq-chat", "/api/v1/groq-chat", "/api/hf-chat", "/api/v1/hf-chat"], asyncHandler(handleGroqChatRequest));
+
+// -------------------------------------------------------------
+// STREAMING VOICE SSE ENDPOINT (POST /api/voice-stream)
+// Low-latency Server-Sent Events streaming Groq tokens for instant sentence-1 TTS
+// -------------------------------------------------------------
+// Cache unavailable Groq model IDs (HTTP 404 model_not_found) for 5 minutes to eliminate wasted round-trips
+const groqModelCooldownUntil = new Map();
+const GROQ_MODEL_COOLDOWN_MS = 5 * 60 * 1000;
+
+async function handleVoiceStreamRequest(req, res) {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const {
+    message,
+    history,
+    messages: bodyMessages,
+    session_id,
+    liveWeb = true,
+    model: requestedModel,
+    customInstructions,
+    gemSystemPrompt,
+    preferredLanguage
+  } = body;
+
+  const userId = extractUserId(req);
+  const effectiveMessage = typeof message === "string" ? message.trim() : "";
+  if (!effectiveMessage) {
+    return res.status(400).json({ success: false, error: "Message is required for voice stream" });
+  }
+
+  console.log(
+    `[API] ${req.method} ${req.originalUrl} | uid=${userId || "anon"} | model=${requestedModel || "fast-voice"} | msgLen=${effectiveMessage.length}`
+  );
+
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  const sendSse = (payload) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+
+  let clientClosed = false;
+  const upstreamAbort = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      try {
+        upstreamAbort.abort();
+      } catch (_) {}
+    }
+  });
+
+  const userSettings = readSettings(userId);
+  const groqKey = resolveApiKey("groq", userSettings).trim();
+  const savedPers = userId ? readPersonalization(userId) : {};
+  const effectiveCustomInstructions =
+    customInstructions !== undefined
+      ? customInstructions
+      : (savedPers.aboutYou || savedPers.responseStyle
+        ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
+        : null);
+  const effectivePreferredLanguage = preferredLanguage || savedPers.preferredLanguage || "auto";
+  const effectiveGemPrompt = gemSystemPrompt || "";
+  const conversationHistory = Array.isArray(history)
+    ? history
+    : Array.isArray(bodyMessages)
+      ? bodyMessages
+      : [];
+
+  // Only perform live web search if query explicitly asks about real-time/current info (saves 1-2s on conversational turns)
+  let liveCtx = "";
+  const needsLiveSearch =
+    liveWeb !== false &&
+    /\b(today|latest|news|weather|price|stock|score|current|2026|who won|result)\b/i.test(effectiveMessage);
+  if (needsLiveSearch) {
+    try {
+      liveCtx = await Promise.race([
+        fetchLiveSearchContext(effectiveMessage),
+        new Promise((resolve) => setTimeout(() => resolve(""), 1200))
+      ]);
+    } catch (_) { }
+  }
+
+  const messages = [
+    {
+      role: "system",
+      content: buildKnowledgeSystemPrompt(
+        "VEXA, an advanced real-time voice companion powered by Groq and created by Karthik Raja",
+        {
+          customInstructions: effectiveCustomInstructions,
+          gemSystemPrompt: effectiveGemPrompt,
+          preferredLanguage: effectivePreferredLanguage,
+          isVoiceTurn: true
+        }
+      )
+    }
+  ];
+
+  conversationHistory.slice(-12).forEach((item) => {
+    if (item && item.content) {
+      messages.push({
+        role: item.role === "assistant" ? "assistant" : "user",
+        content: String(item.content)
+      });
+    }
+  });
+
+  messages.push({
+    role: "user",
+    content: liveCtx ? `${effectiveMessage}${liveCtx}` : effectiveMessage
+  });
+
+  let primaryModel = "llama-3.3-70b-versatile";
+  if (requestedModel === "groq-oss" || requestedModel === "openai/gpt-oss-20b") {
+    primaryModel = "openai/gpt-oss-20b";
+  } else if (requestedModel === "llama-3.1-8b-instant") {
+    primaryModel = "llama-3.1-8b-instant";
+  }
+
+  const candidateModels = [
+    ...new Set([
+      primaryModel,
+      "llama-3.1-8b-instant",
+      "openai/gpt-oss-20b",
+      "llama-3.3-70b-versatile"
+    ])
+  ];
+
+  let fullText = "";
+  let usedModel = primaryModel;
+  let lastErrMsg = "";
+
+  try {
+    if (groqKey && !isPlaceholderKey(groqKey)) {
+      const nowMs = Date.now();
+      for (const modelId of candidateModels) {
+        if (clientClosed) break;
+        const cooldownExpiry = groqModelCooldownUntil.get(modelId) || 0;
+        if (nowMs < cooldownExpiry) continue;
+
+        try {
+          const upstreamRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${groqKey}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              model: modelId,
+              messages,
+              max_tokens: 220,
+              temperature: 0.65,
+              stream: true
+            }),
+            signal: upstreamAbort.signal
+          });
+
+          if (!upstreamRes.ok || !upstreamRes.body) {
+            const errBody = await upstreamRes.text().catch(() => "");
+            lastErrMsg = `HTTP ${upstreamRes.status}: ${errBody}`;
+            if (upstreamRes.status === 404) {
+              groqModelCooldownUntil.set(modelId, Date.now() + GROQ_MODEL_COOLDOWN_MS);
+            }
+            console.warn(`Voice stream model ${modelId} failed:`, sanitizeError(lastErrMsg));
+            continue;
+          }
+
+          usedModel = modelId;
+          const reader = upstreamRes.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let sseBuffer = "";
+
+          while (!clientClosed) {
+            const { value, done } = await reader.read();
+            if (done) break;
+
+            sseBuffer += decoder.decode(value, { stream: true });
+            const lines = sseBuffer.split(/\r?\n/);
+            sseBuffer = lines.pop() || "";
+
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith("data:")) continue;
+              const dataStr = trimmed.slice(5).trim();
+              if (!dataStr || dataStr === "[DONE]") continue;
+
+              try {
+                const parsed = JSON.parse(dataStr);
+                const token = parsed?.choices?.[0]?.delta?.content;
+                if (typeof token === "string" && token.length > 0) {
+                  fullText += token;
+                  sendSse({ token });
+                }
+              } catch (_) {}
+            }
+          }
+
+          if (fullText.trim()) break;
+        } catch (err) {
+          if (clientClosed || err?.name === "AbortError") break;
+          lastErrMsg = err?.message || "Stream fetch error";
+          console.warn(`Voice stream exception on ${modelId}:`, sanitizeError(lastErrMsg));
+        }
+      }
+    }
+
+    // Fallback to Gemini / safe reply if Groq streaming yielded nothing
+    if (!clientClosed && !fullText.trim()) {
+      try {
+        const geminiKey = resolveApiKey("gemini", userSettings);
+        if (!isPlaceholderKey(geminiKey)) {
+          const geminiReply = await generateGeminiResponse(geminiKey, {
+            message: effectiveMessage,
+            history: conversationHistory,
+            useGrounding: needsLiveSearch,
+            customInstructions: effectiveCustomInstructions,
+            gemSystemPrompt: effectiveGemPrompt,
+            preferredLanguage: effectivePreferredLanguage,
+            isVoiceTurn: true
+          });
+          if (geminiReply && String(geminiReply).trim()) {
+            fullText = String(geminiReply).trim();
+            usedModel = "gemini-2.5-flash";
+            sendSse({ token: fullText });
+          }
+        }
+      } catch (e) {
+        lastErrMsg = e?.message || lastErrMsg;
+      }
+    }
+
+    if (!clientClosed && !fullText.trim()) {
+      fullText = "I caught that, could you say that one more time?";
+      sendSse({ token: fullText });
+    }
+
+    if (!clientClosed && !res.writableEnded) {
+      sendSse({
+        done: true,
+        fullText: fullText.trim(),
+        model: usedModel,
+        session_id: session_id || "",
+        liveWeb: Boolean(liveCtx),
+        error: lastErrMsg ? sanitizeError(lastErrMsg) : undefined
+      });
+    }
+  } finally {
+    if (!res.writableEnded) {
+      res.end();
+    }
+  }
+}
+
+app.post(["/api/voice-stream", "/api/v1/voice-stream"], asyncHandler(handleVoiceStreamRequest));
 
 // -------------------------------------------------------------
 // ANNA UNIVERSITY CSE STUDY & EXAM PREP AGENT
@@ -1796,8 +2054,8 @@ async function handleStudyAgentRequest(req, res) {
       req.body?.customInstructions !== undefined
         ? req.body.customInstructions
         : (savedPers.aboutYou || savedPers.responseStyle
-            ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
-            : null);
+          ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
+          : null);
     const effectivePreferredLanguage = req.body?.preferredLanguage || savedPers.preferredLanguage || "auto";
     const effectiveGemPrompt = req.body?.gemSystemPrompt || "";
 
@@ -2085,7 +2343,7 @@ async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 4500) {
       settled = true;
       try {
         audioStream.destroy?.();
-      } catch (_) {}
+      } catch (_) { }
       reject(new Error("EdgeTTS stream timeout"));
     }, timeoutMs);
 
@@ -2161,7 +2419,12 @@ async function synthesizeGoogleTtsBuffer(speakText, targetLang = "en") {
   return combined;
 }
 
-// POST /api/tts: Natural Neural Voice Output (Edge TTS with Google TTS MP3 fallback)
+// 5-minute circuit breaker if EdgeTTS fails or stalls on Render Linux
+const EDGE_TTS_TIMEOUT_MS = 1200;
+const EDGE_TTS_COOLDOWN_MS = 5 * 60 * 1000;
+let edgeTtsCooldownUntil = 0;
+
+// POST /api/tts: Natural Neural Voice Output (Edge TTS 1.2s + 5m circuit breaker -> fast-path Google TTS MP3)
 app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
   const { text, lang } = req.body || {};
 
@@ -2184,12 +2447,19 @@ app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
 
   let mp3Buffer = null;
   let edgeError = null;
+  const now = Date.now();
 
-  try {
-    mp3Buffer = await synthesizeEdgeTtsBuffer(speakText, voice, 4500);
-  } catch (err) {
-    edgeError = err;
-    console.warn(`EdgeTTS (${voice}) failed/empty, falling back to Google TTS MP3:`, err?.message || err);
+  if (now >= edgeTtsCooldownUntil) {
+    try {
+      mp3Buffer = await synthesizeEdgeTtsBuffer(speakText, voice, EDGE_TTS_TIMEOUT_MS);
+    } catch (err) {
+      edgeError = err;
+      edgeTtsCooldownUntil = Date.now() + EDGE_TTS_COOLDOWN_MS;
+      console.warn(
+        `EdgeTTS (${voice}) tripped 5m circuit breaker -> fast-path Google TTS:`,
+        err?.message || err
+      );
+    }
   }
 
   if (!mp3Buffer || mp3Buffer.length === 0) {
@@ -2198,7 +2468,7 @@ app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
     } catch (googleErr) {
       console.error(
         "Both EdgeTTS and Google TTS failed:",
-        edgeError?.message || "EdgeTTS error",
+        edgeError?.message || "EdgeTTS skipped/cooldown",
         "|",
         googleErr?.message || googleErr
       );

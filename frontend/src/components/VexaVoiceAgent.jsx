@@ -2,13 +2,14 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Mic, MicOff, X, Globe, Sparkles } from "lucide-react";
 import {
   playNeuralTTSUntilEnd,
+  createStreamingSpeechSession,
   stopAudio,
   retryBlockedAudio,
   unlockAudioPlayback
 } from "../utils/audioService";
 import { fetchApi, parseChatApiResponse } from "../utils/apiConfig";
 
-const SILENCE_DURATION_MS = 950;
+const SILENCE_DURATION_MS = 650;
 const SPEECH_RMS_THRESHOLD = 0.015;
 const MAX_RECORDING_MS = 30000;
 const TRANSCRIBE_TIMEOUT_MS = 10000;
@@ -73,6 +74,11 @@ export default function VexaVoiceAgent({
   const audioChunksRef = useRef([]);
   const rafIdRef = useRef(null);
   const retryTimerRef = useRef(null);
+  const liveSpeechSilenceTimerRef = useRef(null);
+  const orbDecayTimerRef = useRef(null);
+  const liveTranscriptRef = useRef("");
+  const preferRecorderFallbackRef = useRef(false);
+  const activeStreamAbortRef = useRef(null);
   const discardRecordingRef = useRef(false);
   const speechDetectedRef = useRef(false);
   const lastSpeechAtRef = useRef(0);
@@ -127,6 +133,14 @@ export default function VexaVoiceAgent({
   }, []);
 
   const stopFallbackRecognition = useCallback(() => {
+    if (liveSpeechSilenceTimerRef.current) {
+      clearTimeout(liveSpeechSilenceTimerRef.current);
+      liveSpeechSilenceTimerRef.current = null;
+    }
+    if (orbDecayTimerRef.current) {
+      clearTimeout(orbDecayTimerRef.current);
+      orbDecayTimerRef.current = null;
+    }
     if (fallbackRecRef.current) {
       try {
         fallbackRecRef.current.onresult = null;
@@ -163,6 +177,12 @@ export default function VexaVoiceAgent({
 
   const teardownAllAudioResources = useCallback(() => {
     isActiveRef.current = false;
+    if (activeStreamAbortRef.current) {
+      try {
+        activeStreamAbortRef.current.abort();
+      } catch (_) {}
+      activeStreamAbortRef.current = null;
+    }
     stopVadAndRecorder(true);
     stopAudio();
 
@@ -429,54 +449,269 @@ export default function VexaVoiceAgent({
     [releaseMicForSpeech]
   );
 
-  const processRecordedTurn = useCallback(
-    async (audioBlob) => {
+  const handleTranscriptTurn = useCallback(
+    async (transcript) => {
+      const spokenInput = (transcript || "").trim();
       if (!isActiveRef.current || isMutedRef.current) return;
 
-      if (!audioBlob || audioBlob.size < 1000) {
-        startListeningCycle();
+      if (!spokenInput) {
+        scheduleAutoRetryToListen("Didn't catch that — listening again...");
         return;
       }
 
-      updateState("transcribing");
-      setStatusNotice("");
+      stopVadAndRecorder(true);
+      liveTranscriptRef.current = "";
+      setUserCaption(spokenInput);
+      setAiCaption("");
+      updateState("thinking");
+
+      const {
+        userId: currentUserId,
+        selectedModel: activeModel,
+        customInstructions: activeInstructions,
+        gemSystemPrompt: activeGemPrompt,
+        preferredLanguage: activeLang,
+        onAppendVoiceTurn: appendTurnFn
+      } = latestCallbacksRef.current;
+
+      const isGroq =
+        activeModel === "groq" ||
+        activeModel === "groq-oss" ||
+        activeModel === "hf";
+      const groqModelParam =
+        activeModel === "groq-oss"
+          ? "openai/gpt-oss-20b"
+          : "llama-3.3-70b-versatile";
+      const recentHistory = sessionTurnHistoryRef.current.slice(-16);
+
+      const handleTtsStateChange = (audioState, detail) => {
+        if (!isActiveRef.current) return;
+        if (audioState === "blocked") {
+          setSpeakerStatus("blocked");
+          setTtsDiagnostic(detail || "Autoplay blocked — tap to unmute");
+        } else if (audioState === "fallback") {
+          console.warn("[VEXA Voice TTS Fallback]", detail);
+          setSpeakerStatus("playing");
+          setTtsDiagnostic(detail ? `Fallback voice (${detail})` : "Using device voice fallback");
+        } else if (audioState === "playing") {
+          setSpeakerStatus("playing");
+          if (detail === "Web Audio MP3") {
+            setTtsDiagnostic("");
+          }
+        } else if (audioState === "ended") {
+          setSpeakerStatus("idle");
+        }
+      };
+
+      const commitVoiceTurnToChat = (finalReply, meta = {}) => {
+        if (!finalReply) return;
+        const savedConvId = appendTurnFn?.(
+          spokenInput,
+          finalReply,
+          {
+            model: meta.model || activeModel,
+            liveWeb: Boolean(meta.liveWeb),
+            source: meta.source || "voice-stream"
+          },
+          activeSessionIdRef.current
+        );
+        if (savedConvId) {
+          activeSessionIdRef.current = savedConvId;
+        }
+        sessionTurnHistoryRef.current = [
+          ...sessionTurnHistoryRef.current,
+          { role: "user", content: spokenInput },
+          { role: "assistant", content: finalReply }
+        ];
+      };
+
+      // Primary Low-Latency Path: POST /api/voice-stream SSE -> Stream-to-Speech Sentence Pipeline
+      if (activeStreamAbortRef.current) {
+        try {
+          activeStreamAbortRef.current.abort();
+        } catch (_) {}
+      }
+      const streamAbort = new AbortController();
+      activeStreamAbortRef.current = streamAbort;
+
+      let speechSession = null;
+      let speechSessionStarted = false;
 
       try {
-        const transcript = await transcribeAudioTurn(audioBlob);
+        const defaultTtsLang =
+          /[\u0B80-\u0BFF]/.test(spokenInput) || activeLang === "tamil"
+            ? "ta-IN"
+            : voiceSettingsRef.current?.voice || "en-IN";
+
+        const streamRes = await fetchApi("/api/voice-stream", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(currentUserId ? { "X-User-Id": currentUserId } : {})
+          },
+          body: JSON.stringify({
+            userId: currentUserId,
+            message: spokenInput,
+            history: recentHistory,
+            messages: recentHistory,
+            session_id: activeSessionIdRef.current || "",
+            model: isGroq ? groqModelParam : activeModel,
+            liveWeb: true,
+            isVoiceTurn: true,
+            customInstructions: activeInstructions,
+            gemSystemPrompt: activeGemPrompt,
+            preferredLanguage: activeLang
+          }),
+          signal: streamAbort.signal
+        });
 
         if (!isActiveRef.current) return;
 
-        if (!transcript) {
-          scheduleAutoRetryToListen("Didn't catch that — listening again...");
-          return;
+        if (!streamRes.ok || !streamRes.body) {
+          throw new Error(`Voice stream unavailable (HTTP ${streamRes.status})`);
         }
 
-        setUserCaption(transcript);
-        setAiCaption("");
-        updateState("thinking");
+        const ensureSpeechSessionStarted = () => {
+          if (speechSessionStarted) return;
+          speechSessionStarted = true;
+          releaseMicForSpeech();
+          setSpeakerStatus("playing");
+          setTtsDiagnostic("");
+          updateState("speaking");
+          speechSession = createStreamingSpeechSession({
+            lang: defaultTtsLang,
+            messageId: `voice-${Date.now()}`,
+            timeoutMs: 8000,
+            speed: Number(voiceSettingsRef.current?.speed) || 1.0,
+            onStateChange: handleTtsStateChange
+          });
+        };
 
-        const {
-          userId: currentUserId,
-          selectedModel: activeModel,
-          customInstructions: activeInstructions,
-          gemSystemPrompt: activeGemPrompt,
-          preferredLanguage: activeLang,
-          onAppendVoiceTurn: appendTurnFn
-        } = latestCallbacksRef.current;
+        let pendingSentenceBuf = "";
+        let fullReply = "";
+        let usedModel = isGroq ? groqModelParam : activeModel;
+        let usedLiveWeb = false;
+        let sseChunkBuf = "";
 
-        const isGroq =
-          activeModel === "groq" ||
-          activeModel === "groq-oss" ||
-          activeModel === "hf";
+        const flushCompletedSentences = (finalFlush = false) => {
+          if (!pendingSentenceBuf) return;
+          if (!finalFlush) {
+            while (pendingSentenceBuf) {
+              const sentenceMatch = pendingSentenceBuf.match(
+                /^([\s\S]*?[.!?।])(?:\s+([\s\S]*))$/
+              );
+              if (!sentenceMatch) break;
+              const candidate = (sentenceMatch[1] || "").trim();
+              const rest = sentenceMatch[2] || "";
+              // Keep very tiny initials together unless sentence is meaningful
+              if (candidate.length < 8 && rest.length > 0) {
+                break;
+              }
+              pendingSentenceBuf = rest;
+              if (candidate) {
+                ensureSpeechSessionStarted();
+                const sentLang = /[\u0B80-\u0BFF]/.test(candidate) ? "ta-IN" : defaultTtsLang;
+                speechSession?.enqueueSentence(candidate, sentLang);
+              }
+            }
+          } else {
+            const tail = pendingSentenceBuf.trim();
+            pendingSentenceBuf = "";
+            if (tail) {
+              ensureSpeechSessionStarted();
+              const tailLang = /[\u0B80-\u0BFF]/.test(tail) ? "ta-IN" : defaultTtsLang;
+              speechSession?.enqueueSentence(tail, tailLang);
+            }
+          }
+        };
+
+        const reader = streamRes.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+
+        while (isActiveRef.current) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          sseChunkBuf += decoder.decode(value, { stream: true });
+          const lines = sseChunkBuf.split(/\r?\n/);
+          sseChunkBuf = lines.pop() || "";
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) continue;
+            const jsonStr = trimmed.slice(5).trim();
+            if (!jsonStr) continue;
+
+            try {
+              const evt = JSON.parse(jsonStr);
+              if (typeof evt.token === "string" && evt.token.length > 0) {
+                fullReply += evt.token;
+                pendingSentenceBuf += evt.token;
+                setAiCaption(fullReply);
+                flushCompletedSentences(false);
+              }
+              if (evt.done) {
+                if (typeof evt.fullText === "string" && evt.fullText.trim()) {
+                  fullReply = evt.fullText.trim();
+                }
+                if (evt.model) usedModel = evt.model;
+                usedLiveWeb = Boolean(evt.liveWeb);
+              }
+            } catch (_) {}
+          }
+        }
+
+        if (activeStreamAbortRef.current === streamAbort) {
+          activeStreamAbortRef.current = null;
+        }
+        if (!isActiveRef.current) return;
+
+        const finalReply = fullReply.trim();
+        if (!finalReply) {
+          throw new Error("Voice stream finished without reply text.");
+        }
+
+        const finalLang =
+          /[\u0B80-\u0BFF]/.test(finalReply) || activeLang === "tamil"
+            ? "ta-IN"
+            : voiceSettingsRef.current?.voice || "en-IN";
+        lastReplyRef.current = { text: finalReply, lang: finalLang };
+        setAiCaption(finalReply);
+        flushCompletedSentences(true);
+
+        commitVoiceTurnToChat(finalReply, {
+          model: usedModel,
+          liveWeb: usedLiveWeb,
+          source: "voice-stream"
+        });
+
+        const playbackResult = speechSession
+          ? await speechSession.finishStream()
+          : { completed: true, interrupted: false };
+
+        setSpeakerStatus("idle");
+        if (isActiveRef.current) {
+          if (isMutedRef.current) {
+            updateState("muted");
+          } else if (playbackResult?.completed && !playbackResult?.interrupted) {
+            startListeningCycleRef.current();
+          }
+        }
+        return;
+      } catch (streamErr) {
+        if (activeStreamAbortRef.current === streamAbort) {
+          activeStreamAbortRef.current = null;
+        }
+        if (streamErr?.name === "AbortError" || !isActiveRef.current) return;
+        console.warn("Voice stream fallback to standard chat endpoint:", streamErr?.message);
+        if (speechSessionStarted) {
+          stopAudio();
+        }
+      }
+
+      // Fallback Path: standard non-streaming /api/groq-chat or /api/v1/chat
+      try {
         const endpointPath = isGroq ? "/api/groq-chat" : "/api/v1/chat";
-
-        const groqModelParam =
-          activeModel === "groq-oss"
-            ? "openai/gpt-oss-20b"
-            : "llama-3.3-70b-versatile";
-
-        const recentHistory = sessionTurnHistoryRef.current.slice(-16);
-
         const chatRes = await fetchApi(endpointPath, {
           method: "POST",
           headers: {
@@ -485,7 +720,7 @@ export default function VexaVoiceAgent({
           },
           body: JSON.stringify({
             userId: currentUserId,
-            message: transcript,
+            message: spokenInput,
             history: recentHistory,
             messages: recentHistory,
             session_id: activeSessionIdRef.current || "",
@@ -505,26 +740,11 @@ export default function VexaVoiceAgent({
           "Could not reach VEXA response service."
         );
         setAiCaption(replyText);
-
-        const savedConvId = appendTurnFn?.(
-          transcript,
-          replyText,
-          {
-            model: chatData?.model || activeModel,
-            liveWeb: Boolean(chatData?.liveWeb),
-            source: chatData?.source || "voice-agent"
-          },
-          activeSessionIdRef.current
-        );
-        if (savedConvId) {
-          activeSessionIdRef.current = savedConvId;
-        }
-
-        sessionTurnHistoryRef.current = [
-          ...sessionTurnHistoryRef.current,
-          { role: "user", content: transcript },
-          { role: "assistant", content: replyText }
-        ];
+        commitVoiceTurnToChat(replyText, {
+          model: chatData?.model || activeModel,
+          liveWeb: Boolean(chatData?.liveWeb),
+          source: chatData?.source || "voice-agent"
+        });
 
         if (!isActiveRef.current) return;
 
@@ -543,10 +763,37 @@ export default function VexaVoiceAgent({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [transcribeAudioTurn, scheduleAutoRetryToListen, speakTextTurn]
+    [releaseMicForSpeech, scheduleAutoRetryToListen, speakTextTurn, stopVadAndRecorder]
   );
 
-  const startListeningCycle = useCallback(async () => {
+  const processRecordedTurn = useCallback(
+    async (audioBlob) => {
+      if (!isActiveRef.current || isMutedRef.current) return;
+
+      if (!audioBlob || audioBlob.size < 1000) {
+        startListeningCycle();
+        return;
+      }
+
+      updateState("transcribing");
+      setStatusNotice("");
+
+      try {
+        const transcript = await transcribeAudioTurn(audioBlob);
+        if (!isActiveRef.current) return;
+        await handleTranscriptTurn(transcript);
+      } catch (err) {
+        if (!isActiveRef.current) return;
+        console.warn("Voice turn transient issue, auto-retrying:", err?.message);
+        setSpeakerStatus("idle");
+        scheduleAutoRetryToListen("Connection hiccup — listening again...");
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [handleTranscriptTurn, scheduleAutoRetryToListen, transcribeAudioTurn]
+  );
+
+  const startRecorderListening = useCallback(async () => {
     if (!isActiveRef.current || isMutedRef.current) return;
 
     stopVadAndRecorder(true);
@@ -657,6 +904,104 @@ export default function VexaVoiceAgent({
     }
   }, [ensureMicAndAnalyser, processRecordedTurn, stopVadAndRecorder]);
 
+  const startListeningCycle = useCallback(async () => {
+    if (!isActiveRef.current || isMutedRef.current) return;
+
+    const SpeechRecognitionCtor =
+      typeof window !== "undefined" &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+    if (!SpeechRecognitionCtor || preferRecorderFallbackRef.current) {
+      await startRecorderListening();
+      return;
+    }
+
+    stopVadAndRecorder(true);
+    setMicTracksEnabled(false);
+    updateState("listening");
+    setStatusNotice("");
+    liveTranscriptRef.current = "";
+
+    let submitted = false;
+    let hadSpeechError = false;
+
+    const submitLiveTranscript = () => {
+      if (submitted || !isActiveRef.current || isMutedRef.current) return;
+      const text = liveTranscriptRef.current.trim();
+      if (!text) return;
+      submitted = true;
+      stopFallbackRecognition();
+      handleTranscriptTurn(text);
+    };
+
+    try {
+      const rec = new SpeechRecognitionCtor();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = latestCallbacksRef.current.preferredLanguage === "tamil" ? "ta-IN" : "en-IN";
+
+      rec.onresult = (ev) => {
+        if (submitted || !isActiveRef.current || isMutedRef.current) return;
+        let combined = "";
+        for (let i = 0; i < ev.results.length; i++) {
+          combined = `${combined} ${ev.results[i]?.[0]?.transcript || ""}`.trim();
+        }
+        if (!combined) return;
+
+        liveTranscriptRef.current = combined;
+        setUserCaption(combined);
+        setAudioLevel(0.45);
+        if (orbDecayTimerRef.current) clearTimeout(orbDecayTimerRef.current);
+        orbDecayTimerRef.current = setTimeout(() => setAudioLevel(0.06), 180);
+
+        if (liveSpeechSilenceTimerRef.current) {
+          clearTimeout(liveSpeechSilenceTimerRef.current);
+        }
+        liveSpeechSilenceTimerRef.current = setTimeout(() => {
+          submitLiveTranscript();
+        }, SILENCE_DURATION_MS);
+      };
+
+      rec.onerror = (ev) => {
+        if (submitted || !isActiveRef.current || isMutedRef.current) return;
+        const errCode = ev?.error || "";
+        if (errCode === "no-speech" || errCode === "aborted") {
+          return;
+        }
+        hadSpeechError = true;
+        console.warn("Live SpeechRecognition fallback to MediaRecorder:", errCode);
+        preferRecorderFallbackRef.current = true;
+        stopFallbackRecognition();
+        startRecorderListening();
+      };
+
+      rec.onend = () => {
+        if (submitted || hadSpeechError || !isActiveRef.current || isMutedRef.current) return;
+        if (agentStateRef.current !== "listening") return;
+
+        if (liveTranscriptRef.current.trim()) {
+          submitLiveTranscript();
+        } else {
+          // Keep live recognition warm while waiting for user speech
+          startListeningCycleRef.current();
+        }
+      };
+
+      fallbackRecRef.current = rec;
+      rec.start();
+    } catch (err) {
+      console.warn("SpeechRecognition start failed, falling back to MediaRecorder:", err?.message);
+      preferRecorderFallbackRef.current = true;
+      await startRecorderListening();
+    }
+  }, [
+    handleTranscriptTurn,
+    setMicTracksEnabled,
+    startRecorderListening,
+    stopFallbackRecognition,
+    stopVadAndRecorder
+  ]);
+
   const startListeningCycleRef = useRef(startListeningCycle);
   startListeningCycleRef.current = startListeningCycle;
   const teardownAllAudioResourcesRef = useRef(teardownAllAudioResources);
@@ -675,6 +1020,8 @@ export default function VexaVoiceAgent({
     setAiCaption("");
     setStatusNotice("");
     setTtsDiagnostic("");
+    preferRecorderFallbackRef.current = false;
+    liveTranscriptRef.current = "";
     lastReplyRef.current = { text: "", lang: voiceSettingsRef.current?.voice || "ta-IN" };
     startListeningCycleRef.current();
   }, [isOpen]);
@@ -692,6 +1039,12 @@ export default function VexaVoiceAgent({
     setIsMuted(nextMuted);
 
     if (nextMuted) {
+      if (activeStreamAbortRef.current) {
+        try {
+          activeStreamAbortRef.current.abort();
+        } catch (_) {}
+        activeStreamAbortRef.current = null;
+      }
       releaseMicForSpeech();
       stopAudio();
       updateState("muted");
@@ -703,6 +1056,12 @@ export default function VexaVoiceAgent({
   // Tap-to-Interrupt when speaking, Tap-to-Send during listening, or unmute when muted
   const handleOrbTap = () => {
     if (agentStateRef.current === "speaking") {
+      if (activeStreamAbortRef.current) {
+        try {
+          activeStreamAbortRef.current.abort();
+        } catch (_) {}
+        activeStreamAbortRef.current = null;
+      }
       stopAudio();
       if (!isMutedRef.current) {
         setMicTracksEnabled(true);
@@ -711,7 +1070,11 @@ export default function VexaVoiceAgent({
     } else if (agentStateRef.current === "muted") {
       handleToggleMute();
     } else if (agentStateRef.current === "listening") {
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      if (liveTranscriptRef.current.trim()) {
+        const text = liveTranscriptRef.current.trim();
+        stopFallbackRecognition();
+        handleTranscriptTurn(text);
+      } else if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         speechDetectedRef.current = true;
         discardRecordingRef.current = false;
         mediaRecorderRef.current.stop();
