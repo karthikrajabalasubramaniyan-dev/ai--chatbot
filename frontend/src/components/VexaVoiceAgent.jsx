@@ -247,7 +247,8 @@ export default function VexaVoiceAgent({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true
+          autoGainControl: true,
+          channelCount: 1
         }
       });
       mediaStreamRef.current = stream;
@@ -807,9 +808,16 @@ export default function VexaVoiceAgent({
       const stream = mediaStreamRef.current;
       const mimeOptions = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
       const supportedMime = mimeOptions.find((m) => MediaRecorder.isTypeSupported(m));
-      const recorder = supportedMime
-        ? new MediaRecorder(stream, { mimeType: supportedMime })
-        : new MediaRecorder(stream);
+      let recorder;
+      try {
+        recorder = supportedMime
+          ? new MediaRecorder(stream, { mimeType: supportedMime, audioBitsPerSecond: 24000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+      } catch (_) {
+        recorder = supportedMime
+          ? new MediaRecorder(stream, { mimeType: supportedMime })
+          : new MediaRecorder(stream);
+      }
 
       audioChunksRef.current = [];
       discardRecordingRef.current = false;
@@ -906,101 +914,10 @@ export default function VexaVoiceAgent({
 
   const startListeningCycle = useCallback(async () => {
     if (!isActiveRef.current || isMutedRef.current) return;
-
-    const SpeechRecognitionCtor =
-      typeof window !== "undefined" &&
-      (window.SpeechRecognition || window.webkitSpeechRecognition);
-
-    if (!SpeechRecognitionCtor || preferRecorderFallbackRef.current) {
-      await startRecorderListening();
-      return;
-    }
-
-    stopVadAndRecorder(true);
-    setMicTracksEnabled(false);
-    updateState("listening");
-    setStatusNotice("");
-    liveTranscriptRef.current = "";
-
-    let submitted = false;
-    let hadSpeechError = false;
-
-    const submitLiveTranscript = () => {
-      if (submitted || !isActiveRef.current || isMutedRef.current) return;
-      const text = liveTranscriptRef.current.trim();
-      if (!text) return;
-      submitted = true;
-      stopFallbackRecognition();
-      handleTranscriptTurn(text);
-    };
-
-    try {
-      const rec = new SpeechRecognitionCtor();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = latestCallbacksRef.current.preferredLanguage === "tamil" ? "ta-IN" : "en-IN";
-
-      rec.onresult = (ev) => {
-        if (submitted || !isActiveRef.current || isMutedRef.current) return;
-        let combined = "";
-        for (let i = 0; i < ev.results.length; i++) {
-          combined = `${combined} ${ev.results[i]?.[0]?.transcript || ""}`.trim();
-        }
-        if (!combined) return;
-
-        liveTranscriptRef.current = combined;
-        setUserCaption(combined);
-        setAudioLevel(0.45);
-        if (orbDecayTimerRef.current) clearTimeout(orbDecayTimerRef.current);
-        orbDecayTimerRef.current = setTimeout(() => setAudioLevel(0.06), 180);
-
-        if (liveSpeechSilenceTimerRef.current) {
-          clearTimeout(liveSpeechSilenceTimerRef.current);
-        }
-        liveSpeechSilenceTimerRef.current = setTimeout(() => {
-          submitLiveTranscript();
-        }, SILENCE_DURATION_MS);
-      };
-
-      rec.onerror = (ev) => {
-        if (submitted || !isActiveRef.current || isMutedRef.current) return;
-        const errCode = ev?.error || "";
-        if (errCode === "no-speech" || errCode === "aborted") {
-          return;
-        }
-        hadSpeechError = true;
-        console.warn("Live SpeechRecognition fallback to MediaRecorder:", errCode);
-        preferRecorderFallbackRef.current = true;
-        stopFallbackRecognition();
-        startRecorderListening();
-      };
-
-      rec.onend = () => {
-        if (submitted || hadSpeechError || !isActiveRef.current || isMutedRef.current) return;
-        if (agentStateRef.current !== "listening") return;
-
-        if (liveTranscriptRef.current.trim()) {
-          submitLiveTranscript();
-        } else {
-          // Keep live recognition warm while waiting for user speech
-          startListeningCycleRef.current();
-        }
-      };
-
-      fallbackRecRef.current = rec;
-      rec.start();
-    } catch (err) {
-      console.warn("SpeechRecognition start failed, falling back to MediaRecorder:", err?.message);
-      preferRecorderFallbackRef.current = true;
-      await startRecorderListening();
-    }
-  }, [
-    handleTranscriptTurn,
-    setMicTracksEnabled,
-    startRecorderListening,
-    stopFallbackRecognition,
-    stopVadAndRecorder
-  ]);
+    // Always use compact 24kbps mono MediaRecorder + /api/transcribe Whisper primary;
+    // browser SpeechRecognition is reserved strictly as backup inside transcribeAudioTurn.
+    await startRecorderListening();
+  }, [startRecorderListening]);
 
   const startListeningCycleRef = useRef(startListeningCycle);
   startListeningCycleRef.current = startListeningCycle;

@@ -429,6 +429,7 @@ function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, prefe
 - Keep replies concise (2 to 4 short, natural spoken sentences unless the user explicitly asks for a deep explanation).
 - Match the user's exact language and vibe immediately (natural Tanglish, casual Tamil, or crisp English) without formal textbook phrasing.
 - Never use bullet lists, numbered headings, markdown formatting, emojis, or robotic closings like "How can I help you further?" or "Let me know if you need anything else!".
+- User input comes from live voice transcription (Tanglish, Tamil, or English); seamlessly understand phonetic Tanglish spellings and reply naturally.
 - End naturally so the conversation flows back and forth effortlessly.`);
   }
 
@@ -2525,8 +2526,12 @@ app.post(["/api/transcribe", "/api/v1/transcribe"], upload.any(), async (req, re
       formData.append("file", audioBlob, fileName.endsWith(".webm") ? fileName : "recording.webm");
       formData.append("model", "whisper-large-v3-turbo");
 
-      // Allow Whisper automatic language detection across English, Tamil, and Tanglish
-      formData.append("prompt", "Natural conversation in English, Tamil, and Tanglish.");
+      // Allow Whisper auto-detection across English and Tamil with Tanglish-tuned prompt & deterministic temperature
+      formData.append(
+        "prompt",
+        "Natural Tanglish, Tamil, and English conversation: machi, da, eppadi irukka, enna panra, sollu, sari, VEXA, Karthik."
+      );
+      formData.append("temperature", "0");
 
       const groqRes = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
         method: "POST",
