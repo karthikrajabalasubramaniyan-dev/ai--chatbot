@@ -342,6 +342,7 @@ export async function playNeuralTTSUntilEnd(
       if (activeCompletionResolver === finish) {
         activeCompletionResolver = null;
       }
+      console.log("[TTS] ended", outcome);
       onStateChange?.("ended", "");
       resolve(outcome);
     };
@@ -438,6 +439,7 @@ export async function playNeuralTTSUntilEnd(
         const controller = new AbortController();
         const fetchTimeout = setTimeout(() => controller.abort(), timeoutMs);
 
+        console.log("[TTS] fetching", { lang, chars: text.length });
         const response = await fetchApi("/api/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -469,6 +471,16 @@ export async function playNeuralTTSUntilEnd(
 
             // Decode on a sliced copy so original ArrayBuffer stays intact for fallback if decode throws
             const decodedBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+            if (settled) return;
+            console.log("[TTS] decoded bytes", {
+              byteLength: arrayBuffer.byteLength,
+              duration: decodedBuffer.duration,
+              sampleRate: decodedBuffer.sampleRate
+            });
+
+            if (ctx.state === "suspended") {
+              await ctx.resume();
+            }
             if (settled) return;
 
             const source = ctx.createBufferSource();
@@ -505,6 +517,7 @@ export async function playNeuralTTSUntilEnd(
               onStateChange?.("blocked", "AudioContext suspended — tap to unmute");
               pendingRetryPlayback = async () => {
                 await ctx.resume();
+                console.log("[TTS] playing buffer", { playbackRate, contextState: ctx.state });
                 source.start(0);
                 onStateChange?.("playing", "Web Audio MP3");
                 notifyListeners();
@@ -513,6 +526,7 @@ export async function playNeuralTTSUntilEnd(
               return;
             }
 
+            console.log("[TTS] playing buffer", { playbackRate, contextState: ctx.state });
             source.start(0);
             onStateChange?.("playing", "Web Audio MP3");
             notifyListeners();

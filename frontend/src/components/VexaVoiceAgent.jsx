@@ -63,7 +63,8 @@ export default function VexaVoiceAgent({
   const isMutedRef = useRef(false);
   const agentStateRef = useRef("listening");
   const mediaStreamRef = useRef(null);
-  const audioCtxRef = useRef(null);
+  // Dedicated AudioContext strictly for microphone VAD analyser (never touches audioService sharedAudioContext)
+  const micAudioContextRef = useRef(null);
   const analyserRef = useRef(null);
   const analyserStreamRef = useRef(null);
   const sourceNodeRef = useRef(null);
@@ -78,6 +79,28 @@ export default function VexaVoiceAgent({
   const recordStartedAtRef = useRef(0);
   const sessionTurnHistoryRef = useRef([]);
   const activeSessionIdRef = useRef(null);
+
+  // Store changing callbacks and voice settings in refs so parent re-renders
+  // (like appending a turn in App.jsx) never recreate lifecycle hooks or cancel TTS.
+  const latestCallbacksRef = useRef({
+    userId,
+    selectedModel,
+    customInstructions,
+    gemSystemPrompt,
+    preferredLanguage,
+    onAppendVoiceTurn
+  });
+  latestCallbacksRef.current = {
+    userId,
+    selectedModel,
+    customInstructions,
+    gemSystemPrompt,
+    preferredLanguage,
+    onAppendVoiceTurn
+  };
+
+  const voiceSettingsRef = useRef(voiceSettings);
+  voiceSettingsRef.current = voiceSettings;
 
   const updateState = (next) => {
     agentStateRef.current = next;
@@ -160,18 +183,18 @@ export default function VexaVoiceAgent({
     }
     analyserStreamRef.current = null;
 
-    if (audioCtxRef.current) {
+    if (micAudioContextRef.current) {
       try {
-        audioCtxRef.current.close();
+        micAudioContextRef.current.close();
       } catch (_) {}
-      audioCtxRef.current = null;
+      micAudioContextRef.current = null;
     }
     analyserRef.current = null;
     setSpeakerStatus("idle");
   }, [stopVadAndRecorder]);
 
-  // Fully stop/release mic MediaStream tracks and suspend AudioContext before speech playback
-  // so Android Chrome exits low-volume earpiece/call routing and outputs via full media speaker.
+  // Fully stop/release mic MediaStream tracks and suspend dedicated micAudioContextRef
+  // before speech playback (never suspends sharedAudioContext in audioService).
   const releaseMicForSpeech = useCallback(async () => {
     stopVadAndRecorder(true);
 
@@ -192,9 +215,9 @@ export default function VexaVoiceAgent({
     }
     analyserStreamRef.current = null;
 
-    if (audioCtxRef.current && audioCtxRef.current.state === "running") {
+    if (micAudioContextRef.current && micAudioContextRef.current.state === "running") {
       try {
-        await audioCtxRef.current.suspend();
+        await micAudioContextRef.current.suspend();
       } catch (_) {}
     }
   }, [stopVadAndRecorder]);
@@ -217,7 +240,7 @@ export default function VexaVoiceAgent({
 
     setMicTracksEnabled(true);
 
-    if (!audioCtxRef.current) {
+    if (!micAudioContextRef.current || micAudioContextRef.current.state === "closed") {
       const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
       const ctx = new AudioContextCtor();
       if (ctx.state === "suspended") {
@@ -226,10 +249,10 @@ export default function VexaVoiceAgent({
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.25;
-      audioCtxRef.current = ctx;
+      micAudioContextRef.current = ctx;
       analyserRef.current = analyser;
-    } else if (audioCtxRef.current.state === "suspended") {
-      await audioCtxRef.current.resume();
+    } else if (micAudioContextRef.current.state === "suspended") {
+      await micAudioContextRef.current.resume();
     }
 
     if (analyserStreamRef.current !== mediaStreamRef.current) {
@@ -238,7 +261,7 @@ export default function VexaVoiceAgent({
           sourceNodeRef.current.disconnect();
         } catch (_) {}
       }
-      const source = audioCtxRef.current.createMediaStreamSource(mediaStreamRef.current);
+      const source = micAudioContextRef.current.createMediaStreamSource(mediaStreamRef.current);
       source.connect(analyserRef.current);
       sourceNodeRef.current = source;
       analyserStreamRef.current = mediaStreamRef.current;
@@ -284,7 +307,7 @@ export default function VexaVoiceAgent({
         const rec = new SpeechRecognitionCtor();
         rec.continuous = false;
         rec.interimResults = true;
-        rec.lang = preferredLanguage === "tamil" ? "ta-IN" : "en-IN";
+        rec.lang = latestCallbacksRef.current.preferredLanguage === "tamil" ? "ta-IN" : "en-IN";
 
         const guardTimer = setTimeout(() => finish(captured), 4500);
 
@@ -310,22 +333,23 @@ export default function VexaVoiceAgent({
         finish("");
       }
     });
-  }, [preferredLanguage, stopFallbackRecognition]);
+  }, [stopFallbackRecognition]);
 
   const transcribeAudioTurn = useCallback(
     async (audioBlob) => {
+      const { userId: currentUserId, preferredLanguage: currentLang } = latestCallbacksRef.current;
       const fd = new FormData();
       fd.append("file", audioBlob, "voice-turn.webm");
-      if (preferredLanguage === "tamil") {
+      if (currentLang === "tamil") {
         fd.append("language", "ta-IN");
-      } else if (preferredLanguage === "english") {
+      } else if (currentLang === "english") {
         fd.append("language", "en-US");
       }
-      if (userId) {
-        fd.append("userId", userId);
+      if (currentUserId) {
+        fd.append("userId", currentUserId);
       }
 
-      const headers = userId ? { "X-User-Id": userId } : undefined;
+      const headers = currentUserId ? { "X-User-Id": currentUserId } : undefined;
 
       try {
         const controller = new AbortController();
@@ -354,125 +378,7 @@ export default function VexaVoiceAgent({
       // Only invoke browser SpeechRecognition if /api/transcribe failed
       return await trySpeechRecognitionFallback();
     },
-    [preferredLanguage, trySpeechRecognitionFallback, userId]
-  );
-
-  const processRecordedTurn = useCallback(
-    async (audioBlob) => {
-      if (!isActiveRef.current || isMutedRef.current) return;
-
-      if (!audioBlob || audioBlob.size < 1000) {
-        startListeningCycle();
-        return;
-      }
-
-      updateState("transcribing");
-      setStatusNotice("");
-
-      try {
-        const transcript = await transcribeAudioTurn(audioBlob);
-
-        if (!isActiveRef.current) return;
-
-        if (!transcript) {
-          scheduleAutoRetryToListen("Didn't catch that — listening again...");
-          return;
-        }
-
-        setUserCaption(transcript);
-        setAiCaption("");
-        updateState("thinking");
-
-        const isGroq =
-          selectedModel === "groq" ||
-          selectedModel === "groq-oss" ||
-          selectedModel === "hf";
-        const endpointPath = isGroq ? "/api/groq-chat" : "/api/v1/chat";
-
-        const groqModelParam =
-          selectedModel === "groq-oss"
-            ? "openai/gpt-oss-20b"
-            : "llama-3.3-70b-versatile";
-
-        const recentHistory = sessionTurnHistoryRef.current.slice(-16);
-
-        const chatRes = await fetchApi(endpointPath, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(userId ? { "X-User-Id": userId } : {})
-          },
-          body: JSON.stringify({
-            userId,
-            message: transcript,
-            history: recentHistory,
-            messages: recentHistory,
-            session_id: activeSessionIdRef.current || "",
-            model: isGroq ? groqModelParam : selectedModel,
-            liveWeb: true,
-            isVoiceTurn: true,
-            customInstructions,
-            gemSystemPrompt,
-            preferredLanguage
-          })
-        });
-
-        if (!isActiveRef.current) return;
-
-        const { data: chatData, replyText } = await parseChatApiResponse(
-          chatRes,
-          "Could not reach VEXA response service."
-        );
-        setAiCaption(replyText);
-
-        const savedConvId = onAppendVoiceTurn?.(
-          transcript,
-          replyText,
-          {
-            model: chatData?.model || selectedModel,
-            liveWeb: Boolean(chatData?.liveWeb),
-            source: chatData?.source || "voice-agent"
-          },
-          activeSessionIdRef.current
-        );
-        if (savedConvId) {
-          activeSessionIdRef.current = savedConvId;
-        }
-
-        sessionTurnHistoryRef.current = [
-          ...sessionTurnHistoryRef.current,
-          { role: "user", content: transcript },
-          { role: "assistant", content: replyText }
-        ];
-
-        if (!isActiveRef.current) return;
-
-        const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
-        const ttsLang =
-          hasTamil || preferredLanguage === "tamil"
-            ? "ta-IN"
-            : voiceSettings?.voice || "ta-IN";
-
-        await speakTextTurn(replyText, ttsLang);
-      } catch (err) {
-        if (!isActiveRef.current) return;
-        console.warn("Voice turn transient issue, auto-retrying:", err?.message);
-        setSpeakerStatus("idle");
-        scheduleAutoRetryToListen("Connection hiccup — listening again...");
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      userId,
-      selectedModel,
-      customInstructions,
-      gemSystemPrompt,
-      preferredLanguage,
-      voiceSettings,
-      onAppendVoiceTurn,
-      transcribeAudioTurn,
-      scheduleAutoRetryToListen
-    ]
+    [trySpeechRecognitionFallback]
   );
 
   const speakTextTurn = useCallback(
@@ -480,7 +386,7 @@ export default function VexaVoiceAgent({
       if (!isActiveRef.current || !textToSpeak?.trim()) return;
       lastReplyRef.current = { text: textToSpeak, lang: ttsLang };
 
-      // Release Android mic MediaStream & suspend AudioContext before speaking
+      // Release Android mic MediaStream & suspend micAudioContextRef before speaking
       await releaseMicForSpeech();
       if (!isActiveRef.current) return;
 
@@ -492,7 +398,7 @@ export default function VexaVoiceAgent({
         lang: ttsLang,
         messageId: `voice-${Date.now()}`,
         timeoutMs: 8000,
-        speed: Number(voiceSettings?.speed) || 1.0,
+        speed: Number(voiceSettingsRef.current?.speed) || 1.0,
         onStateChange: (audioState, detail) => {
           if (!isActiveRef.current) return;
           if (audioState === "blocked") {
@@ -525,7 +431,124 @@ export default function VexaVoiceAgent({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [releaseMicForSpeech, voiceSettings]
+    [releaseMicForSpeech]
+  );
+
+  const processRecordedTurn = useCallback(
+    async (audioBlob) => {
+      if (!isActiveRef.current || isMutedRef.current) return;
+
+      if (!audioBlob || audioBlob.size < 1000) {
+        startListeningCycle();
+        return;
+      }
+
+      updateState("transcribing");
+      setStatusNotice("");
+
+      try {
+        const transcript = await transcribeAudioTurn(audioBlob);
+
+        if (!isActiveRef.current) return;
+
+        if (!transcript) {
+          scheduleAutoRetryToListen("Didn't catch that — listening again...");
+          return;
+        }
+
+        setUserCaption(transcript);
+        setAiCaption("");
+        updateState("thinking");
+
+        const {
+          userId: currentUserId,
+          selectedModel: activeModel,
+          customInstructions: activeInstructions,
+          gemSystemPrompt: activeGemPrompt,
+          preferredLanguage: activeLang,
+          onAppendVoiceTurn: appendTurnFn
+        } = latestCallbacksRef.current;
+
+        const isGroq =
+          activeModel === "groq" ||
+          activeModel === "groq-oss" ||
+          activeModel === "hf";
+        const endpointPath = isGroq ? "/api/groq-chat" : "/api/v1/chat";
+
+        const groqModelParam =
+          activeModel === "groq-oss"
+            ? "openai/gpt-oss-20b"
+            : "llama-3.3-70b-versatile";
+
+        const recentHistory = sessionTurnHistoryRef.current.slice(-16);
+
+        const chatRes = await fetchApi(endpointPath, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(currentUserId ? { "X-User-Id": currentUserId } : {})
+          },
+          body: JSON.stringify({
+            userId: currentUserId,
+            message: transcript,
+            history: recentHistory,
+            messages: recentHistory,
+            session_id: activeSessionIdRef.current || "",
+            model: isGroq ? groqModelParam : activeModel,
+            liveWeb: true,
+            isVoiceTurn: true,
+            customInstructions: activeInstructions,
+            gemSystemPrompt: activeGemPrompt,
+            preferredLanguage: activeLang
+          })
+        });
+
+        if (!isActiveRef.current) return;
+
+        const { data: chatData, replyText } = await parseChatApiResponse(
+          chatRes,
+          "Could not reach VEXA response service."
+        );
+        setAiCaption(replyText);
+
+        const savedConvId = appendTurnFn?.(
+          transcript,
+          replyText,
+          {
+            model: chatData?.model || activeModel,
+            liveWeb: Boolean(chatData?.liveWeb),
+            source: chatData?.source || "voice-agent"
+          },
+          activeSessionIdRef.current
+        );
+        if (savedConvId) {
+          activeSessionIdRef.current = savedConvId;
+        }
+
+        sessionTurnHistoryRef.current = [
+          ...sessionTurnHistoryRef.current,
+          { role: "user", content: transcript },
+          { role: "assistant", content: replyText }
+        ];
+
+        if (!isActiveRef.current) return;
+
+        const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
+        const ttsLang =
+          hasTamil || activeLang === "tamil"
+            ? "ta-IN"
+            : voiceSettingsRef.current?.voice || "ta-IN";
+
+        await speakTextTurn(replyText, ttsLang);
+      } catch (err) {
+        if (!isActiveRef.current) return;
+        console.warn("Voice turn transient issue, auto-retrying:", err?.message);
+        setSpeakerStatus("idle");
+        scheduleAutoRetryToListen("Connection hiccup — listening again...");
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [transcribeAudioTurn, scheduleAutoRetryToListen, speakTextTurn]
   );
 
   const startListeningCycle = useCallback(async () => {
@@ -639,9 +662,14 @@ export default function VexaVoiceAgent({
     }
   }, [ensureMicAndAnalyser, processRecordedTurn, stopVadAndRecorder]);
 
+  const startListeningCycleRef = useRef(startListeningCycle);
+  startListeningCycleRef.current = startListeningCycle;
+  const teardownAllAudioResourcesRef = useRef(teardownAllAudioResources);
+  teardownAllAudioResourcesRef.current = teardownAllAudioResources;
+
   useEffect(() => {
     if (!isOpen) {
-      teardownAllAudioResources();
+      teardownAllAudioResourcesRef.current();
       return;
     }
 
@@ -652,13 +680,16 @@ export default function VexaVoiceAgent({
     setAiCaption("");
     setStatusNotice("");
     setTtsDiagnostic("");
-    lastReplyRef.current = { text: "", lang: voiceSettings?.voice || "ta-IN" };
-    startListeningCycle();
+    lastReplyRef.current = { text: "", lang: voiceSettingsRef.current?.voice || "ta-IN" };
+    startListeningCycleRef.current();
+  }, [isOpen]);
 
+  // Only stopAudio() & tear down mic resources on true component unmount
+  useEffect(() => {
     return () => {
-      teardownAllAudioResources();
+      teardownAllAudioResourcesRef.current();
     };
-  }, [isOpen, startListeningCycle, teardownAllAudioResources]);
+  }, []);
 
   const handleToggleMute = () => {
     const nextMuted = !isMutedRef.current;
