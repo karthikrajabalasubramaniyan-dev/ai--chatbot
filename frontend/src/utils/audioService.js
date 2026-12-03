@@ -227,7 +227,7 @@ export async function retryBlockedAudio() {
   return false;
 }
 
-function stripMarkdownForSpeech(text) {
+export function prepareTextForNaturalSpeech(text) {
   if (!text || typeof text !== "string") return "";
   return text
     .replace(/```[\s\S]*?```/g, " ")
@@ -235,16 +235,37 @@ function stripMarkdownForSpeech(text) {
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_~#>|\\-]/g, " ")
+    .replace(/[*_]{1,3}([^*_]+)[*_]{1,3}/g, "$1")
+    .replace(/[*_]/g, "")
+    .replace(/^[>*\-+•]\s+/gm, "")
+    .replace(/\|/g, " ")
+    .replace(/[-:]{3,}/g, "")
+    .replace(/<[^>]+>/g, "")
     .replace(/https?:\/\/\S+/g, "")
+    .replace(/\p{Extended_Pictographic}/gu, " ")
+    .replace(/\be\.g\.?(?=\s|,|$)/gi, "for example,")
+    .replace(/\bi\.e\.?(?=\s|,|$)/gi, "that is,")
+    .replace(/\betc\.?(?=\s|,|$)/gi, "and so on")
+    .replace(/\bvs\.?(?=\s|$)/gi, "versus")
+    .replace(/\bw\//gi, "with ")
+    .replace(/([A-Za-z0-9])\s*\/\s*([A-Za-z0-9])/g, "$1 and $2")
+    .replace(/\s+&\s+/g, " and ")
+    .replace(/\s*[—–]+\s*/g, "... ")
+    .replace(/\s*;\s*/g, ", ")
+    .replace(/[~^\\#•]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function stripMarkdownForSpeech(text) {
+  return prepareTextForNaturalSpeech(text);
 }
 
 export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
   stopAudio();
 
-  if (!text || !text.trim()) return false;
+  const preparedText = prepareTextForNaturalSpeech(text);
+  if (!preparedText) return false;
 
   activeMessageId = messageId || "global";
   notifyListeners();
@@ -256,7 +277,7 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
     const response = await fetchApi("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, lang }),
+      body: JSON.stringify({ text: preparedText, lang }),
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -342,10 +363,11 @@ export function createStreamingSpeechSession(optionsOrLang = "en-IN", legacyMess
   const messageId = options.messageId || "global";
   const timeoutMs = options.timeoutMs || 8000;
   const onStateChange = typeof options.onStateChange === "function" ? options.onStateChange : null;
-  const playbackRate =
-    Number.isFinite(Number(options.speed)) && Number(options.speed) > 0
-      ? Number(options.speed)
-      : preferredSpeechRate || 1.0;
+  const rawSpeed = Number(options.speed);
+  const resolvedSpeed =
+    Number.isFinite(rawSpeed) && rawSpeed > 0 ? rawSpeed : preferredSpeechRate || 1.0;
+  // Slightly crisp 1.02x pacing for ChatGPT-style natural conversational flow
+  const playbackRate = resolvedSpeed === 1.0 ? 1.02 : resolvedSpeed;
 
   const myTurnToken = activeTurnToken;
   activeMessageId = messageId;
@@ -413,6 +435,7 @@ export function createStreamingSpeechSession(optionsOrLang = "en-IN", legacyMess
         throw new Error(`TTS server returned status ${response.status}`);
       }
 
+      const contentType = (response.headers.get("content-type") || "audio/mpeg").split(";")[0].trim();
       const arrayBuffer = await response.arrayBuffer();
       if (isTurnCancelled()) return null;
       if (!arrayBuffer || arrayBuffer.byteLength === 0) {
@@ -430,6 +453,7 @@ export function createStreamingSpeechSession(optionsOrLang = "en-IN", legacyMess
           if (isTurnCancelled()) return null;
           console.log("[TTS] decoded bytes", {
             idx,
+            contentType,
             byteLength: arrayBuffer.byteLength,
             duration: decodedBuffer.duration,
             sampleRate: decodedBuffer.sampleRate
@@ -439,19 +463,19 @@ export function createStreamingSpeechSession(optionsOrLang = "en-IN", legacyMess
         }
       }
 
-      return { arrayBuffer, decodedBuffer, text: sentenceText, lang: sentenceLang };
+      return { arrayBuffer, decodedBuffer, contentType, text: sentenceText, lang: sentenceLang };
     } finally {
       clearTimeout(fetchTimeout);
       activeTtsControllers.delete(controller);
     }
   };
 
-  const playSingleHtmlAudio = (arrayBuffer, sentenceDurationFallbackMs) => {
+  const playSingleHtmlAudio = (arrayBuffer, sentenceDurationFallbackMs, mimeType = "audio/mpeg") => {
     return new Promise((resolveHtml, rejectHtml) => {
       if (isTurnCancelled()) {
         return resolveHtml({ interrupted: true });
       }
-      const audioBlob = new Blob([arrayBuffer], { type: "audio/mpeg" });
+      const audioBlob = new Blob([arrayBuffer], { type: mimeType || "audio/mpeg" });
       const blobUrl = URL.createObjectURL(audioBlob);
       currentBlobUrl = blobUrl;
 
@@ -531,7 +555,22 @@ export function createStreamingSpeechSession(optionsOrLang = "en-IN", legacyMess
         const source = ctx.createBufferSource();
         source.buffer = decodedBuffer;
         source.playbackRate.value = playbackRate;
-        source.connect(ctx.destination);
+
+        // Smooth fade-in and fade-out envelope prevents clicks/pops between pipelined sentences
+        const gainNode = ctx.createGain();
+        const nowTime = ctx.currentTime;
+        const playDurationSec = Math.max(0.05, decodedBuffer.duration / playbackRate);
+        const fadeInSec = Math.min(0.015, playDurationSec * 0.2);
+        const fadeOutSec = Math.min(0.02, playDurationSec * 0.25);
+        const fadeOutStart = Math.max(nowTime + fadeInSec, nowTime + playDurationSec - fadeOutSec);
+
+        gainNode.gain.setValueAtTime(0.001, nowTime);
+        gainNode.gain.linearRampToValueAtTime(1.0, nowTime + fadeInSec);
+        gainNode.gain.setValueAtTime(1.0, fadeOutStart);
+        gainNode.gain.linearRampToValueAtTime(0.001, nowTime + playDurationSec);
+
+        source.connect(gainNode);
+        gainNode.connect(ctx.destination);
         currentBufferSource = source;
 
         const safetyMs = Math.max(
@@ -614,7 +653,7 @@ export function createStreamingSpeechSession(optionsOrLang = "en-IN", legacyMess
           } else if (synthesized.arrayBuffer) {
             const estMs = Math.max(6000, item.text.length * 95 + 3000);
             try {
-              await playSingleHtmlAudio(synthesized.arrayBuffer, estMs);
+              await playSingleHtmlAudio(synthesized.arrayBuffer, estMs, synthesized.contentType);
             } catch (htmlErr) {
               await playSentenceFallbackSynth(item.text, item.lang, htmlErr?.message || "HTML5 fallback");
             }

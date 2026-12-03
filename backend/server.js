@@ -2257,35 +2257,39 @@ app.delete(["/api/history", "/api/v1/history"], (req, res) => {
 // TEXT-TO-SPEECH (TTS) & SPEECH-TO-TEXT (STT / TRANSCRIBE)
 // -------------------------------------------------------------
 
-// Clean markdown characters and symbols for natural, fluent voice output
-function cleanTextForSpeech(text) {
+// Prepare spoken text: strip markdown/emojis, expand slashes & abbreviations, add natural micro-pauses
+function prepareTextForNaturalSpeech(text) {
   if (!text || typeof text !== "string") return "";
   return text
-    // Remove multi-line code blocks
     .replace(/```[\s\S]*?```/g, " ")
-    // Remove inline code ticks
     .replace(/`([^`]+)`/g, "$1")
-    // Remove markdown links & images, keeping label
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    // Remove headings (#, ##, etc.)
     .replace(/^#{1,6}\s+/gm, "")
-    // Remove bold and italic markers (*, _)
     .replace(/[*_]{1,3}([^*_]+)[*_]{1,3}/g, "$1")
     .replace(/[*_]/g, "")
-    // Remove blockquotes and list bullets
-    .replace(/^[>*\-+]\s+/gm, "")
-    // Remove table formatting and pipes
+    .replace(/^[>*\-+•]\s+/gm, "")
     .replace(/\|/g, " ")
     .replace(/[-:]{3,}/g, "")
-    // Remove HTML tags
     .replace(/<[^>]+>/g, "")
-    // Remove URLs
     .replace(/https?:\/\/\S+/g, "")
-    // Remove multiple symbols and normalize whitespace
-    .replace(/[~^\\#]/g, "")
+    .replace(/\p{Extended_Pictographic}/gu, " ")
+    .replace(/\be\.g\.?(?=\s|,|$)/gi, "for example,")
+    .replace(/\bi\.e\.?(?=\s|,|$)/gi, "that is,")
+    .replace(/\betc\.?(?=\s|,|$)/gi, "and so on")
+    .replace(/\bvs\.?(?=\s|$)/gi, "versus")
+    .replace(/\bw\//gi, "with ")
+    .replace(/([A-Za-z0-9])\s*\/\s*([A-Za-z0-9])/g, "$1 and $2")
+    .replace(/\s+&\s+/g, " and ")
+    .replace(/\s*[—–]+\s*/g, "... ")
+    .replace(/\s*;\s*/g, ", ")
+    .replace(/[~^\\#•]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function cleanTextForSpeech(text) {
+  return prepareTextForNaturalSpeech(text);
 }
 
 function splitTtsTextIntoChunks(text, maxLen = 180) {
@@ -2318,14 +2322,120 @@ function splitTtsTextIntoChunks(text, maxLen = 180) {
   return chunks;
 }
 
-async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 4500) {
+async function synthesizeGroqOrpheusBuffer(speakText, apiKey, { voice = "hannah", timeoutMs = 2500 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "canopylabs/orpheus-v1-english",
+        input: speakText,
+        voice,
+        response_format: "wav"
+      }),
+      signal: controller.signal
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      const err = new Error(`Groq Orpheus HTTP ${res.status}: ${errText}`);
+      err.status = res.status;
+      throw err;
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0) {
+      throw new Error("Groq Orpheus returned 0 audio bytes");
+    }
+    return buf;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function synthesizeSarvamTtsBuffer(speakText, apiKey, isTamil, timeoutMs = 3500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const chunk = speakText.length > 500 ? speakText.slice(0, 500) : speakText;
+    const res = await fetch("https://api.sarvam.ai/text-to-speech", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        inputs: [chunk],
+        target_language_code: isTamil ? "ta-IN" : "en-IN",
+        speaker: "anushka",
+        model: "bulbul:v2"
+      }),
+      signal: controller.signal
+    });
+
+    if (!res.ok) {
+      throw new Error(`Sarvam TTS HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    const b64 = data?.audios?.[0];
+    if (!b64) throw new Error("Sarvam TTS returned no audio payload");
+    const buf = Buffer.from(b64, "base64");
+    if (buf.length === 0) throw new Error("Sarvam TTS returned 0 audio bytes");
+    return buf;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function synthesizeElevenLabsTtsBuffer(speakText, apiKey, isTamil, timeoutMs = 3500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const voiceId = (process.env.ELEVENLABS_VOICE_ID || "21m00Tcm4TlvDq8ikWAM").trim();
+    const res = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`,
+      {
+        method: "POST",
+        headers: {
+          "xi-api-key": apiKey,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          text: speakText,
+          model_id: isTamil ? "eleven_multilingual_v2" : "eleven_turbo_v2_5",
+          voice_settings: { stability: 0.45, similarity_boost: 0.78 }
+        }),
+        signal: controller.signal
+      }
+    );
+
+    if (!res.ok) {
+      throw new Error(`ElevenLabs HTTP ${res.status}`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0) throw new Error("ElevenLabs returned 0 audio bytes");
+    return buf;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 2600) {
   if (!MsEdgeTTS) {
     const edgeTts = require("msedge-tts");
     MsEdgeTTS = edgeTts.MsEdgeTTS;
     OUTPUT_FORMAT = edgeTts.OUTPUT_FORMAT;
   }
 
-  const tts = new MsEdgeTTS();
+  const tts = new MsEdgeTTS({
+    connectionTimeoutMs: Math.min(timeoutMs, 2200),
+    synthesisTimeoutMs: Math.max(timeoutMs, 4000)
+  });
   await Promise.race([
     tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
     new Promise((_, reject) =>
@@ -2333,7 +2443,7 @@ async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 4500) {
     )
   ]);
 
-  const { audioStream } = tts.toStream(speakText);
+  const { audioStream } = tts.toStream(speakText, { rate: "+4%", pitch: "+2Hz" });
 
   return await new Promise((resolve, reject) => {
     const chunks = [];
@@ -2420,72 +2530,128 @@ async function synthesizeGoogleTtsBuffer(speakText, targetLang = "en") {
   return combined;
 }
 
-// 5-minute circuit breaker if EdgeTTS fails or stalls on Render Linux
-const EDGE_TTS_TIMEOUT_MS = 1200;
+// 5-minute circuit breakers for optional cloud TTS / EdgeTTS on Render Linux
+const EDGE_TTS_TIMEOUT_MS = 2600;
 const EDGE_TTS_COOLDOWN_MS = 5 * 60 * 1000;
 let edgeTtsCooldownUntil = 0;
+let orpheusCooldownUntil = 0;
 
-// POST /api/tts: Natural Neural Voice Output (Edge TTS 1.2s + 5m circuit breaker -> fast-path Google TTS MP3)
+// POST /api/tts: Multi-Tier Expressive Neural Voice Pipeline
+// Tier 1: Groq Orpheus Neural (English/Tanglish)
+// Tier 2: Optional Sarvam AI / ElevenLabs (if configured in .env)
+// Tier 3: Edge-TTS Neural (ta-IN-PallaviNeural / en-IN-NeerjaNeural with +4% rate, +2Hz pitch)
+// Tier 4: Emergency Google TTS MP3 fallback
 app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
-  const { text, lang } = req.body || {};
+  const { text, lang, voice: requestedVoice } = req.body || {};
 
   if (!text || !text.trim()) {
     return res.status(400).json({ error: "Text is required for TTS synthesis" });
   }
 
-  const cleanedText = cleanTextForSpeech(text);
+  const cleanedText = prepareTextForNaturalSpeech(text);
   if (!cleanedText) {
-    return res.status(400).json({ error: "No speakable text found after stripping markdown" });
+    return res.status(400).json({ error: "No speakable text found after preparing speech text" });
   }
 
   // Detect Tamil script or explicit Tamil language request
   const hasTamil = /[\u0B80-\u0BFF]/.test(cleanedText);
   const isTamil = hasTamil || (lang && (lang.startsWith("ta") || lang.toLowerCase().includes("tamil")));
-
-  // Voice Selection: Tamil -> ta-IN-PallaviNeural, English (India) -> en-IN-NeerjaNeural
-  const voice = isTamil ? "ta-IN-PallaviNeural" : "en-IN-NeerjaNeural";
   const speakText = cleanedText.length > 4000 ? cleanedText.slice(0, 4000) + "..." : cleanedText;
 
-  let mp3Buffer = null;
-  let edgeError = null;
-  const now = Date.now();
+  const userId = extractUserId(req);
+  const userSettings = readSettings(userId);
+  const groqKey = resolveApiKey("groq", userSettings).trim();
+  const sarvamKey = (process.env.SARVAM_API_KEY || "").trim();
+  const elevenKey = (process.env.ELEVENLABS_API_KEY || "").trim();
 
-  if (now >= edgeTtsCooldownUntil) {
+  let audioBuffer = null;
+  let audioContentType = "audio/mpeg";
+  let usedProvider = "";
+  const now = Date.now();
+  const errors = [];
+
+  // Tier 1: Groq Orpheus Neural TTS (English / Tanglish without Tamil Unicode script)
+  if (!hasTamil && groqKey && !isPlaceholderKey(groqKey) && now >= orpheusCooldownUntil) {
     try {
-      mp3Buffer = await synthesizeEdgeTtsBuffer(speakText, voice, EDGE_TTS_TIMEOUT_MS);
+      const orpheusVoice = requestedVoice === "troy" ? "troy" : "hannah";
+      audioBuffer = await synthesizeGroqOrpheusBuffer(speakText, groqKey, {
+        voice: orpheusVoice,
+        timeoutMs: 2500
+      });
+      audioContentType = "audio/wav";
+      usedProvider = `groq-orpheus-${orpheusVoice}`;
     } catch (err) {
-      edgeError = err;
+      errors.push(err?.message || "Orpheus error");
+      if (err?.status === 400 || err?.status === 403 || err?.status === 404) {
+        orpheusCooldownUntil = Date.now() + EDGE_TTS_COOLDOWN_MS;
+      }
+      console.warn("Tier 1 Groq Orpheus skipped/fallback:", sanitizeError(err?.message || ""));
+    }
+  }
+
+  // Tier 2: Optional Sarvam AI (studio Tamil/Indian English) or ElevenLabs
+  if ((!audioBuffer || audioBuffer.length === 0) && sarvamKey && !isPlaceholderKey(sarvamKey)) {
+    try {
+      audioBuffer = await synthesizeSarvamTtsBuffer(speakText, sarvamKey, isTamil);
+      audioContentType = "audio/wav";
+      usedProvider = "sarvam-bulbul";
+    } catch (err) {
+      errors.push(err?.message || "Sarvam error");
+      console.warn("Tier 2 Sarvam TTS failed:", err?.message || err);
+    }
+  }
+
+  if ((!audioBuffer || audioBuffer.length === 0) && elevenKey && !isPlaceholderKey(elevenKey)) {
+    try {
+      audioBuffer = await synthesizeElevenLabsTtsBuffer(speakText, elevenKey, isTamil);
+      audioContentType = "audio/mpeg";
+      usedProvider = "elevenlabs";
+    } catch (err) {
+      errors.push(err?.message || "ElevenLabs error");
+      console.warn("Tier 2 ElevenLabs TTS failed:", err?.message || err);
+    }
+  }
+
+  // Tier 3: Expressive Edge-TTS Neural (ta-IN-PallaviNeural / en-IN-NeerjaNeural)
+  if ((!audioBuffer || audioBuffer.length === 0) && now >= edgeTtsCooldownUntil) {
+    const edgeVoice = isTamil ? "ta-IN-PallaviNeural" : "en-IN-NeerjaNeural";
+    try {
+      audioBuffer = await synthesizeEdgeTtsBuffer(speakText, edgeVoice, EDGE_TTS_TIMEOUT_MS);
+      audioContentType = "audio/mpeg";
+      usedProvider = `edge-tts-${edgeVoice}`;
+    } catch (err) {
+      errors.push(err?.message || "EdgeTTS error");
       edgeTtsCooldownUntil = Date.now() + EDGE_TTS_COOLDOWN_MS;
       console.warn(
-        `EdgeTTS (${voice}) tripped 5m circuit breaker -> fast-path Google TTS:`,
+        `Tier 3 EdgeTTS (${edgeVoice}) tripped 5m circuit breaker -> emergency Google TTS:`,
         err?.message || err
       );
     }
   }
 
-  if (!mp3Buffer || mp3Buffer.length === 0) {
+  // Tier 4: Last-resort emergency Google TTS fallback
+  if (!audioBuffer || audioBuffer.length === 0) {
     try {
-      mp3Buffer = await synthesizeGoogleTtsBuffer(speakText, isTamil ? "ta" : "en");
+      audioBuffer = await synthesizeGoogleTtsBuffer(speakText, isTamil ? "ta" : "en");
+      audioContentType = "audio/mpeg";
+      usedProvider = "google-tts-fallback";
     } catch (googleErr) {
-      console.error(
-        "Both EdgeTTS and Google TTS failed:",
-        edgeError?.message || "EdgeTTS skipped/cooldown",
-        "|",
-        googleErr?.message || googleErr
-      );
+      errors.push(googleErr?.message || "Google TTS error");
+      console.error("All TTS tiers failed:", errors.join(" | "));
       return res.status(502).json({
         success: false,
-        error: "TTS generation failed across both EdgeTTS and Google TTS",
-        details: googleErr?.message || edgeError?.message || "Unknown TTS error"
+        error: "TTS generation failed across all providers",
+        details: errors.join(" | ")
       });
     }
   }
 
-  res.setHeader("Content-Type", "audio/mpeg");
-  res.setHeader("Content-Length", mp3Buffer.length);
+  res.setHeader("Content-Type", audioContentType);
+  res.setHeader("Content-Length", audioBuffer.length);
   res.setHeader("Accept-Ranges", "bytes");
   res.setHeader("Cache-Control", "no-cache");
-  return res.status(200).send(mp3Buffer);
+  res.setHeader("X-TTS-Provider", usedProvider || "tts");
+  return res.status(200).send(audioBuffer);
 });
 
 // POST /api/transcribe: Groq Whisper STT (whisper-large-v3-turbo) with Gemini fallback
