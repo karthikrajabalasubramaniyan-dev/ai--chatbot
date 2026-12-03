@@ -18,6 +18,8 @@ let activeSynthKeepAlive = null;
 let activeSynthStartTimer = null;
 let activeSafetyTimer = null;
 let pendingRetryPlayback = null;
+let activeTurnToken = 0;
+const activeTtsControllers = new Set();
 const listeners = new Set();
 
 function getSharedAudioContext() {
@@ -164,6 +166,14 @@ export function getActiveSpeakingId() {
 }
 
 export function stopAudio() {
+  activeTurnToken += 1;
+  activeTtsControllers.forEach((ctrl) => {
+    try {
+      ctrl.abort();
+    } catch (_) {}
+  });
+  activeTtsControllers.clear();
+
   clearTimers();
   if (currentBufferSource) {
     try {
@@ -291,10 +301,34 @@ export async function playNeuralTTS(text, lang = "en-IN", messageId = null) {
   }
 }
 
+export function splitIntoSpokenSentences(text) {
+  const clean = stripMarkdownForSpeech(text);
+  if (!clean) return [];
+
+  const rawParts = (clean.match(/[^.!?।]+[.!?।]*/g) || [clean])
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (rawParts.length <= 1) {
+    return rawParts.length ? rawParts : [clean];
+  }
+
+  // Merge tiny trailing/short fragments so pipelined TTS requests stay natural and smooth
+  const merged = [];
+  for (const part of rawParts) {
+    if (merged.length > 0 && (part.length < 18 || merged[merged.length - 1].length < 22)) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${part}`.trim();
+    } else {
+      merged.push(part);
+    }
+  }
+  return merged.length > 0 ? merged : [clean];
+}
+
 /**
- * Plays neural TTS (/api/tts MP3 ArrayBuffer) primarily via unlocked Web Audio API
- * AudioBufferSourceNode (immune to Android Chrome async <audio> autoplay blocks),
- * with automatic HTML5 <audio> and window.speechSynthesis fallbacks.
+ * Plays neural TTS using sentence-level pipelined fetching/decoding and Web Audio API
+ * AudioBufferSourceNode playback so sentence #1 starts immediately while #2 and #3 prefetch.
+ * Cancels all in-flight fetches immediately via stopAudio() on interruption.
  */
 export async function playNeuralTTSUntilEnd(
   text,
@@ -321,6 +355,12 @@ export async function playNeuralTTSUntilEnd(
       ? Number(options.speed)
       : preferredSpeechRate || 1.0;
 
+  const sentences = splitIntoSpokenSentences(text);
+  if (sentences.length === 0) {
+    return { completed: true, interrupted: false };
+  }
+
+  const myTurnToken = activeTurnToken;
   activeMessageId = messageId;
   notifyListeners();
   onStateChange?.("loading", "");
@@ -347,205 +387,272 @@ export async function playNeuralTTSUntilEnd(
       resolve(outcome);
     };
 
+    const isTurnCancelled = () => settled || myTurnToken !== activeTurnToken;
     activeCompletionResolver = finish;
 
-    const cleanWordCount = stripMarkdownForSpeech(text).split(/\s+/).filter(Boolean).length;
-    const maxAudioDurationMs = Math.max(
-      15000,
-      Math.min(95000, Math.round((cleanWordCount * 750) / playbackRate) + 6000)
-    );
-
-    const startSpeechFallback = (reason = "") => {
-      if (settled) return;
+    const startSpeechFallback = (fallbackText, reason = "") => {
+      if (isTurnCancelled()) return;
       clearTimers();
       onStateChange?.("fallback", reason);
       fallbackSpeechSynthesis(
-        text,
+        fallbackText,
         lang,
         messageId,
         () => {
           finish({ completed: true, interrupted: false, fallback: true });
-          stopAudio();
+          if (myTurnToken === activeTurnToken) stopAudio();
         },
         playbackRate
       );
     };
 
-    const playViaHtmlAudio = async (arrayBuffer) => {
-      const audioBlob = new Blob([arrayBuffer], { type: "audio/mpeg" });
-      const blobUrl = URL.createObjectURL(audioBlob);
-      currentBlobUrl = blobUrl;
-
-      const audio = unlockedAudioEl || new Audio();
-      audio.src = blobUrl;
-      audio.muted = false;
-      audio.volume = 1.0;
-      audio.defaultPlaybackRate = playbackRate;
-      audio.playbackRate = playbackRate;
-      currentAudio = audio;
-
-      activeSafetyTimer = setTimeout(() => {
-        if (!settled) {
-          finish({ completed: true, interrupted: false });
-          stopAudio();
+    const playSingleHtmlAudio = (arrayBuffer, sentenceDurationFallbackMs) => {
+      return new Promise((resolveHtml, rejectHtml) => {
+        if (isTurnCancelled()) {
+          return resolveHtml({ interrupted: true });
         }
-      }, maxAudioDurationMs);
+        const audioBlob = new Blob([arrayBuffer], { type: "audio/mpeg" });
+        const blobUrl = URL.createObjectURL(audioBlob);
+        currentBlobUrl = blobUrl;
 
-      audio.onplay = () => {
-        onStateChange?.("playing", "HTML5 Audio");
-        notifyListeners();
-      };
-      audio.onended = () => {
-        finish({ completed: true, interrupted: false });
-        stopAudio();
-      };
-      audio.onerror = () => {
-        if (settled) return;
-        if (currentAudio) {
-          currentAudio.onended = null;
-          currentAudio.onerror = null;
-          currentAudio = null;
-        }
-        startSpeechFallback("HTML5 Audio element error");
-      };
+        const audio = unlockedAudioEl || new Audio();
+        audio.src = blobUrl;
+        audio.muted = false;
+        audio.volume = 1.0;
+        audio.defaultPlaybackRate = playbackRate;
+        audio.playbackRate = playbackRate;
+        currentAudio = audio;
 
-      try {
-        await audio.play();
-        onStateChange?.("playing", "HTML5 Audio");
-        notifyListeners();
-      } catch (playErr) {
-        if (settled) return;
-        if (playErr?.name === "NotAllowedError") {
-          console.warn("HTML5 Audio blocked by autoplay policy — awaiting tap to unmute.");
-          onStateChange?.("blocked", "Autoplay blocked — tap to unmute");
-          pendingRetryPlayback = async () => {
-            audio.muted = false;
-            audio.volume = 1.0;
-            audio.defaultPlaybackRate = playbackRate;
-            audio.playbackRate = playbackRate;
-            await audio.play();
+        const guard = setTimeout(() => {
+          resolveHtml({ completed: true });
+        }, sentenceDurationFallbackMs);
+
+        audio.onplay = () => {
+          onStateChange?.("playing", "HTML5 Audio");
+          notifyListeners();
+        };
+        audio.onended = () => {
+          clearTimeout(guard);
+          if (currentBlobUrl === blobUrl) {
+            try {
+              URL.revokeObjectURL(blobUrl);
+            } catch (_) {}
+            currentBlobUrl = null;
+          }
+          resolveHtml({ completed: true });
+        };
+        audio.onerror = () => {
+          clearTimeout(guard);
+          rejectHtml(new Error("HTML5 Audio element error"));
+        };
+
+        audio
+          .play()
+          .then(() => {
             onStateChange?.("playing", "HTML5 Audio");
             notifyListeners();
-            return true;
-          };
-          return;
-        }
-        throw playErr;
-      }
+          })
+          .catch((playErr) => {
+            clearTimeout(guard);
+            if (playErr?.name === "NotAllowedError") {
+              console.warn("HTML5 Audio blocked by autoplay policy — awaiting tap to unmute.");
+              onStateChange?.("blocked", "Autoplay blocked — tap to unmute");
+              pendingRetryPlayback = async () => {
+                audio.muted = false;
+                audio.volume = 1.0;
+                audio.defaultPlaybackRate = playbackRate;
+                audio.playbackRate = playbackRate;
+                await audio.play();
+                onStateChange?.("playing", "HTML5 Audio");
+                notifyListeners();
+                return true;
+              };
+            } else {
+              rejectHtml(playErr);
+            }
+          });
+      });
     };
 
-    (async () => {
-      try {
-        const controller = new AbortController();
-        const fetchTimeout = setTimeout(() => controller.abort(), timeoutMs);
+    const fetchAndDecodeSentence = async (sentenceText, idx, ctx) => {
+      if (isTurnCancelled()) return null;
 
-        console.log("[TTS] fetching", { lang, chars: text.length });
+      const controller = new AbortController();
+      activeTtsControllers.add(controller);
+      const fetchTimeout = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        console.log("[TTS] fetching", { idx, lang, chars: sentenceText.length });
         const response = await fetchApi("/api/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, lang }),
+          body: JSON.stringify({ text: sentenceText, lang }),
           signal: controller.signal
         });
         clearTimeout(fetchTimeout);
 
-        if (settled) return;
-
+        if (isTurnCancelled()) return null;
         if (!response.ok) {
           throw new Error(`TTS server returned status ${response.status}`);
         }
 
         const arrayBuffer = await response.arrayBuffer();
-        if (settled) return;
-
+        if (isTurnCancelled()) return null;
         if (!arrayBuffer || arrayBuffer.byteLength === 0) {
           throw new Error("Received empty audio ArrayBuffer");
         }
 
-        const ctx = getSharedAudioContext();
+        let decodedBuffer = null;
         if (ctx) {
           try {
             if (ctx.state === "suspended") {
               await ctx.resume();
             }
-            if (settled) return;
-
-            // Decode on a sliced copy so original ArrayBuffer stays intact for fallback if decode throws
-            const decodedBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
-            if (settled) return;
+            if (isTurnCancelled()) return null;
+            decodedBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+            if (isTurnCancelled()) return null;
             console.log("[TTS] decoded bytes", {
+              idx,
               byteLength: arrayBuffer.byteLength,
               duration: decodedBuffer.duration,
               sampleRate: decodedBuffer.sampleRate
             });
-
-            if (ctx.state === "suspended") {
-              await ctx.resume();
-            }
-            if (settled) return;
-
-            const source = ctx.createBufferSource();
-            source.buffer = decodedBuffer;
-            source.playbackRate.value = playbackRate;
-            source.connect(ctx.destination);
-            currentBufferSource = source;
-
-            const webAudioSafetyMs = Math.max(
-              10000,
-              Math.round((decodedBuffer.duration / playbackRate) * 1000) + 4000
-            );
-            activeSafetyTimer = setTimeout(() => {
-              if (!settled) {
-                finish({ completed: true, interrupted: false });
-                stopAudio();
-              }
-            }, webAudioSafetyMs);
-
-            source.onended = () => {
-              if (currentBufferSource === source) {
-                currentBufferSource = null;
-              }
-              finish({ completed: true, interrupted: false });
-              stopAudio();
-            };
-
-            if (ctx.state !== "running") {
-              await ctx.resume().catch(() => {});
-            }
-
-            if (ctx.state !== "running") {
-              console.warn("Web AudioContext suspended — awaiting tap to unmute.");
-              onStateChange?.("blocked", "AudioContext suspended — tap to unmute");
-              pendingRetryPlayback = async () => {
-                await ctx.resume();
-                console.log("[TTS] playing buffer", { playbackRate, contextState: ctx.state });
-                source.start(0);
-                onStateChange?.("playing", "Web Audio MP3");
-                notifyListeners();
-                return true;
-              };
-              return;
-            }
-
-            console.log("[TTS] playing buffer", { playbackRate, contextState: ctx.state });
-            source.start(0);
-            onStateChange?.("playing", "Web Audio MP3");
-            notifyListeners();
-            return;
-          } catch (webAudioErr) {
-            if (settled) return;
-            console.warn(
-              "Web Audio playback unavailable, falling back to HTML5 Audio:",
-              webAudioErr?.message || webAudioErr
-            );
+          } catch (decodeErr) {
+            console.warn("[TTS] decodeAudioData failed for sentence", idx, decodeErr?.message);
           }
         }
 
-        await playViaHtmlAudio(arrayBuffer);
+        return { arrayBuffer, decodedBuffer };
+      } finally {
+        clearTimeout(fetchTimeout);
+        activeTtsControllers.delete(controller);
+      }
+    };
+
+    const playDecodedSentenceBuffer = (decodedBuffer, idx, ctx) => {
+      return new Promise((resolvePlay) => {
+        if (isTurnCancelled()) {
+          return resolvePlay({ interrupted: true });
+        }
+
+        const startSource = async () => {
+          if (ctx.state === "suspended") {
+            await ctx.resume();
+          }
+          if (isTurnCancelled()) {
+            return resolvePlay({ interrupted: true });
+          }
+
+          const source = ctx.createBufferSource();
+          source.buffer = decodedBuffer;
+          source.playbackRate.value = playbackRate;
+          source.connect(ctx.destination);
+          currentBufferSource = source;
+
+          const safetyMs = Math.max(
+            5000,
+            Math.round((decodedBuffer.duration / playbackRate) * 1000) + 3000
+          );
+          clearTimers();
+          activeSafetyTimer = setTimeout(() => {
+            if (currentBufferSource === source) {
+              currentBufferSource = null;
+            }
+            resolvePlay({ completed: true });
+          }, safetyMs);
+
+          source.onended = () => {
+            clearTimers();
+            if (currentBufferSource === source) {
+              currentBufferSource = null;
+            }
+            resolvePlay({ completed: true });
+          };
+
+          if (ctx.state !== "running") {
+            await ctx.resume().catch(() => {});
+          }
+
+          if (ctx.state !== "running") {
+            console.warn("Web AudioContext suspended — awaiting tap to unmute.");
+            onStateChange?.("blocked", "AudioContext suspended — tap to unmute");
+            pendingRetryPlayback = async () => {
+              await ctx.resume();
+              console.log("[TTS] playing buffer", { idx, playbackRate, contextState: ctx.state });
+              source.start(0);
+              onStateChange?.("playing", "Web Audio MP3");
+              notifyListeners();
+              return true;
+            };
+            return;
+          }
+
+          console.log("[TTS] playing buffer", { idx, playbackRate, contextState: ctx.state });
+          source.start(0);
+          onStateChange?.("playing", "Web Audio MP3");
+          notifyListeners();
+        };
+
+        startSource().catch(() => resolvePlay({ completed: true }));
+      });
+    };
+
+    (async () => {
+      const ctx = getSharedAudioContext();
+      if (ctx && ctx.state === "suspended") {
+        await ctx.resume().catch(() => {});
+      }
+      if (isTurnCancelled()) return;
+
+      // Bounded prefetch map: while playing sentence idx, prefetch upcoming sentences (e.g. #2, #3)
+      const PREFETCH_WINDOW = 2;
+      const prefetched = new Map();
+      const schedulePrefetch = (idx) => {
+        if (idx >= sentences.length || prefetched.has(idx) || isTurnCancelled()) return;
+        prefetched.set(idx, fetchAndDecodeSentence(sentences[idx], idx, ctx));
+      };
+
+      try {
+        // Kick off sentence 0 first, plus prefetch next sentences in parallel
+        for (let p = 0; p <= Math.min(sentences.length - 1, PREFETCH_WINDOW); p++) {
+          schedulePrefetch(p);
+        }
+
+        for (let idx = 0; idx < sentences.length; idx++) {
+          if (isTurnCancelled()) return;
+
+          // Keep pipeline fed ahead of current sentence
+          schedulePrefetch(idx + PREFETCH_WINDOW);
+
+          const synthesized = await prefetched.get(idx);
+          prefetched.delete(idx);
+
+          if (isTurnCancelled() || !synthesized) return;
+
+          if (ctx && synthesized.decodedBuffer) {
+            await playDecodedSentenceBuffer(synthesized.decodedBuffer, idx, ctx);
+          } else {
+            const estMs = Math.max(6000, sentences[idx].length * 95 + 3000);
+            await playSingleHtmlAudio(synthesized.arrayBuffer, estMs);
+          }
+        }
+
+        if (!isTurnCancelled()) {
+          finish({ completed: true, interrupted: false });
+          if (myTurnToken === activeTurnToken) {
+            // Clear speaking flags cleanly without marking as interrupted
+            clearTimers();
+            currentBufferSource = null;
+            currentAudio = null;
+            activeMessageId = null;
+            notifyListeners();
+          }
+        }
       } catch (err) {
-        if (settled) return;
-        const reason = err?.message || err?.name || "TTS request failed";
+        if (isTurnCancelled()) return;
+        const reason = err?.message || err?.name || "TTS pipeline failed";
         console.warn("Neural TTS fallback to browser speechSynthesis:", reason);
-        startSpeechFallback(reason);
+        startSpeechFallback(text, reason);
       }
     })();
   });

@@ -8,7 +8,7 @@ import {
 } from "../utils/audioService";
 import { fetchApi, parseChatApiResponse } from "../utils/apiConfig";
 
-const SILENCE_DURATION_MS = 1600;
+const SILENCE_DURATION_MS = 950;
 const SPEECH_RMS_THRESHOLD = 0.015;
 const MAX_RECORDING_MS = 30000;
 const TRANSCRIBE_TIMEOUT_MS = 10000;
@@ -133,7 +133,7 @@ export default function VexaVoiceAgent({
         fallbackRecRef.current.onerror = null;
         fallbackRecRef.current.onend = null;
         fallbackRecRef.current.stop();
-      } catch (_) {}
+      } catch (_) { }
       fallbackRecRef.current = null;
     }
   }, []);
@@ -153,7 +153,7 @@ export default function VexaVoiceAgent({
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         try {
           mediaRecorderRef.current.stop();
-        } catch (_) {}
+        } catch (_) { }
       }
       mediaRecorderRef.current = null;
       setAudioLevel(0);
@@ -170,7 +170,7 @@ export default function VexaVoiceAgent({
       mediaStreamRef.current.getTracks().forEach((t) => {
         try {
           t.stop();
-        } catch (_) {}
+        } catch (_) { }
       });
       mediaStreamRef.current = null;
     }
@@ -178,7 +178,7 @@ export default function VexaVoiceAgent({
     if (sourceNodeRef.current) {
       try {
         sourceNodeRef.current.disconnect();
-      } catch (_) {}
+      } catch (_) { }
       sourceNodeRef.current = null;
     }
     analyserStreamRef.current = null;
@@ -186,48 +186,43 @@ export default function VexaVoiceAgent({
     if (micAudioContextRef.current) {
       try {
         micAudioContextRef.current.close();
-      } catch (_) {}
+      } catch (_) { }
       micAudioContextRef.current = null;
     }
     analyserRef.current = null;
     setSpeakerStatus("idle");
   }, [stopVadAndRecorder]);
 
-  // Fully stop/release mic MediaStream tracks and suspend dedicated micAudioContextRef
-  // before speech playback (never suspends sharedAudioContext in audioService).
+  // Keep warm pre-initialized mic stream & AudioContext during speech (tracks muted, VAD stopped)
+  // so transitioning from Speaking... back to Listening... takes <150ms without hardware re-init delays.
   const releaseMicForSpeech = useCallback(async () => {
     stopVadAndRecorder(true);
-
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch (_) {}
-      });
-      mediaStreamRef.current = null;
-    }
-
-    if (sourceNodeRef.current) {
-      try {
-        sourceNodeRef.current.disconnect();
-      } catch (_) {}
-      sourceNodeRef.current = null;
-    }
-    analyserStreamRef.current = null;
+    setMicTracksEnabled(false);
 
     if (micAudioContextRef.current && micAudioContextRef.current.state === "running") {
       try {
         await micAudioContextRef.current.suspend();
-      } catch (_) {}
+      } catch (_) { }
     }
-  }, [stopVadAndRecorder]);
+  }, [setMicTracksEnabled, stopVadAndRecorder]);
 
   const ensureMicAndAnalyser = useCallback(async () => {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       throw new Error("Microphone recording is not supported in this browser.");
     }
 
-    if (!mediaStreamRef.current) {
+    const hasLiveTrack = mediaStreamRef.current
+      ?.getAudioTracks()
+      .some((track) => track.readyState === "live");
+
+    if (!mediaStreamRef.current || !hasLiveTrack) {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch (_) { }
+        });
+      }
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -259,7 +254,7 @@ export default function VexaVoiceAgent({
       if (sourceNodeRef.current) {
         try {
           sourceNodeRef.current.disconnect();
-        } catch (_) {}
+        } catch (_) { }
       }
       const source = micAudioContextRef.current.createMediaStreamSource(mediaStreamRef.current);
       source.connect(analyserRef.current);
@@ -839,7 +834,7 @@ export default function VexaVoiceAgent({
                   } else {
                     await handleSpeakTest();
                   }
-                } catch (_) {}
+                } catch (_) { }
               }}
               title={
                 speakerStatus === "blocked"
