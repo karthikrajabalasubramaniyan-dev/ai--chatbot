@@ -364,10 +364,8 @@ export function createStreamingSpeechSession(optionsOrLang = "en-IN", legacyMess
   const timeoutMs = options.timeoutMs || 8000;
   const onStateChange = typeof options.onStateChange === "function" ? options.onStateChange : null;
   const rawSpeed = Number(options.speed);
-  const resolvedSpeed =
+  const playbackRate =
     Number.isFinite(rawSpeed) && rawSpeed > 0 ? rawSpeed : preferredSpeechRate || 1.0;
-  // Slightly crisp 1.02x pacing for ChatGPT-style natural conversational flow
-  const playbackRate = resolvedSpeed === 1.0 ? 1.02 : resolvedSpeed;
 
   const myTurnToken = activeTurnToken;
   activeMessageId = messageId;

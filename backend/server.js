@@ -2425,7 +2425,7 @@ async function synthesizeElevenLabsTtsBuffer(speakText, apiKey, isTamil, timeout
   }
 }
 
-async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 2600) {
+async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 4000) {
   if (!MsEdgeTTS) {
     const edgeTts = require("msedge-tts");
     MsEdgeTTS = edgeTts.MsEdgeTTS;
@@ -2433,8 +2433,8 @@ async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 2600) {
   }
 
   const tts = new MsEdgeTTS({
-    connectionTimeoutMs: Math.min(timeoutMs, 2200),
-    synthesisTimeoutMs: Math.max(timeoutMs, 4000)
+    connectionTimeoutMs: Math.min(timeoutMs, 3000),
+    synthesisTimeoutMs: Math.max(timeoutMs, 5000)
   });
   await Promise.race([
     tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3),
@@ -2443,7 +2443,7 @@ async function synthesizeEdgeTtsBuffer(speakText, voice, timeoutMs = 2600) {
     )
   ]);
 
-  const { audioStream } = tts.toStream(speakText, { rate: "+4%", pitch: "+2Hz" });
+  const { audioStream } = tts.toStream(speakText, { rate: "+0%", pitch: "+0Hz" });
 
   return await new Promise((resolve, reject) => {
     const chunks = [];
@@ -2530,16 +2530,14 @@ async function synthesizeGoogleTtsBuffer(speakText, targetLang = "en") {
   return combined;
 }
 
-// 5-minute circuit breakers for optional cloud TTS / EdgeTTS on Render Linux
-const EDGE_TTS_TIMEOUT_MS = 2600;
-const EDGE_TTS_COOLDOWN_MS = 5 * 60 * 1000;
-let edgeTtsCooldownUntil = 0;
+const EDGE_TTS_TIMEOUT_MS = 4000;
+const ORPHEUS_COOLDOWN_MS = 5 * 60 * 1000;
 let orpheusCooldownUntil = 0;
 
 // POST /api/tts: Multi-Tier Expressive Neural Voice Pipeline
 // Tier 1: Groq Orpheus Neural (English/Tanglish)
 // Tier 2: Optional Sarvam AI / ElevenLabs (if configured in .env)
-// Tier 3: Edge-TTS Neural (ta-IN-PallaviNeural / en-IN-NeerjaNeural with +4% rate, +2Hz pitch)
+// Tier 3: Edge-TTS Neural (ta-IN-PallaviNeural / en-IN-NeerjaNeural with natural +0% rate, +0Hz pitch)
 // Tier 4: Emergency Google TTS MP3 fallback
 app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
   const { text, lang, voice: requestedVoice } = req.body || {};
@@ -2583,7 +2581,7 @@ app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
     } catch (err) {
       errors.push(err?.message || "Orpheus error");
       if (err?.status === 400 || err?.status === 403 || err?.status === 404) {
-        orpheusCooldownUntil = Date.now() + EDGE_TTS_COOLDOWN_MS;
+        orpheusCooldownUntil = Date.now() + ORPHEUS_COOLDOWN_MS;
       }
       console.warn("Tier 1 Groq Orpheus skipped/fallback:", sanitizeError(err?.message || ""));
     }
@@ -2613,7 +2611,7 @@ app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
   }
 
   // Tier 3: Expressive Edge-TTS Neural (ta-IN-PallaviNeural / en-IN-NeerjaNeural)
-  if ((!audioBuffer || audioBuffer.length === 0) && now >= edgeTtsCooldownUntil) {
+  if (!audioBuffer || audioBuffer.length === 0) {
     const edgeVoice = isTamil ? "ta-IN-PallaviNeural" : "en-IN-NeerjaNeural";
     try {
       audioBuffer = await synthesizeEdgeTtsBuffer(speakText, edgeVoice, EDGE_TTS_TIMEOUT_MS);
@@ -2621,9 +2619,8 @@ app.post(["/api/tts", "/api/v1/tts"], async (req, res) => {
       usedProvider = `edge-tts-${edgeVoice}`;
     } catch (err) {
       errors.push(err?.message || "EdgeTTS error");
-      edgeTtsCooldownUntil = Date.now() + EDGE_TTS_COOLDOWN_MS;
       console.warn(
-        `Tier 3 EdgeTTS (${edgeVoice}) tripped 5m circuit breaker -> emergency Google TTS:`,
+        `Tier 3 EdgeTTS (${edgeVoice}) failed/timed out -> emergency Google TTS:`,
         err?.message || err
       );
     }
@@ -2692,10 +2689,10 @@ app.post(["/api/transcribe", "/api/v1/transcribe"], upload.any(), async (req, re
       formData.append("file", audioBlob, fileName.endsWith(".webm") ? fileName : "recording.webm");
       formData.append("model", "whisper-large-v3-turbo");
 
-      // Allow Whisper auto-detection across English and Tamil with Tanglish-tuned prompt & deterministic temperature
+      // Allow Whisper auto-detection across English and Tamil with rich bilingual prompt & deterministic temperature
       formData.append(
         "prompt",
-        "Natural Tanglish, Tamil, and English conversation: machi, da, eppadi irukka, enna panra, sollu, sari, VEXA, Karthik."
+        "Natural Tanglish, Tamil, and English voice conversation: வணக்கம், எப்படி இருக்க, என்ன பண்ற, சொல்லு, machi, da, eppadi irukka, enna panra, sollu, sari, VEXA, Karthik."
       );
       formData.append("temperature", "0");
 

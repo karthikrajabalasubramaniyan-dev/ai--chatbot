@@ -81,6 +81,7 @@ export default function VexaVoiceAgent({
   const activeStreamAbortRef = useRef(null);
   const discardRecordingRef = useRef(false);
   const speechDetectedRef = useRef(false);
+  const firstSpeechAtRef = useRef(0);
   const lastSpeechAtRef = useRef(0);
   const recordStartedAtRef = useRef(0);
   const sessionTurnHistoryRef = useRef([]);
@@ -771,7 +772,7 @@ export default function VexaVoiceAgent({
     async (audioBlob) => {
       if (!isActiveRef.current || isMutedRef.current) return;
 
-      if (!audioBlob || audioBlob.size < 1000) {
+      if (!audioBlob || audioBlob.size < 2500) {
         startListeningCycle();
         return;
       }
@@ -811,8 +812,8 @@ export default function VexaVoiceAgent({
       let recorder;
       try {
         recorder = supportedMime
-          ? new MediaRecorder(stream, { mimeType: supportedMime, audioBitsPerSecond: 24000 })
-          : new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+          ? new MediaRecorder(stream, { mimeType: supportedMime, audioBitsPerSecond: 64000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 64000 });
       } catch (_) {
         recorder = supportedMime
           ? new MediaRecorder(stream, { mimeType: supportedMime })
@@ -822,6 +823,7 @@ export default function VexaVoiceAgent({
       audioChunksRef.current = [];
       discardRecordingRef.current = false;
       speechDetectedRef.current = false;
+      firstSpeechAtRef.current = 0;
       recordStartedAtRef.current = performance.now();
       lastSpeechAtRef.current = performance.now();
 
@@ -853,6 +855,17 @@ export default function VexaVoiceAgent({
           type: supportedMime || "audio/webm"
         });
         audioChunksRef.current = [];
+
+        const speechDurationMs = firstSpeechAtRef.current
+          ? Math.max(0, lastSpeechAtRef.current - firstSpeechAtRef.current)
+          : 0;
+
+        // Ignore tiny accidental noise bursts shorter than 450ms or smaller than 2500 bytes
+        if (blob.size < 2500 || speechDurationMs < 450) {
+          startListeningCycleRef.current();
+          return;
+        }
+
         processRecordedTurn(blob);
       };
 
@@ -884,6 +897,9 @@ export default function VexaVoiceAgent({
 
         const now = performance.now();
         if (rms > SPEECH_RMS_THRESHOLD) {
+          if (!speechDetectedRef.current) {
+            firstSpeechAtRef.current = now;
+          }
           speechDetectedRef.current = true;
           lastSpeechAtRef.current = now;
         }
