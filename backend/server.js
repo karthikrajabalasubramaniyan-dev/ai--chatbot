@@ -1451,7 +1451,7 @@ async function handleVoiceStreamRequest(req, res) {
       clientClosed = true;
       try {
         upstreamAbort.abort();
-      } catch (_) {}
+      } catch (_) { }
     }
   });
 
@@ -1596,7 +1596,7 @@ async function handleVoiceStreamRequest(req, res) {
                   fullText += token;
                   sendSse({ token });
                 }
-              } catch (_) {}
+              } catch (_) { }
             }
           }
 
@@ -2795,7 +2795,10 @@ const DISPOSABLE_EMAIL_DOMAINS = new Set([
   "mailcatch.com",
   "mailexpire.com",
   "spam4.me",
-  "wegwerfmail.de"
+  "wegwerfmail.de",
+  "test.com",
+  "example.com",
+  "fake.com"
 ]);
 
 function isDisposableDomain(domain) {
@@ -2809,44 +2812,91 @@ function isDisposableDomain(domain) {
   return false;
 }
 
-app.post("/api/verify-email-domain", async (req, res) => {
+const STRICT_EMAIL_REGEX =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+
+app.post(["/api/validate-email", "/api/v1/validate-email", "/api/verify-email-domain"], async (req, res) => {
   try {
     const rawEmail = req.body?.email;
     const normalizedEmail = typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
+    const [localPart = "", domain = ""] = normalizedEmail.split("@");
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-    if (!normalizedEmail || !emailRegex.test(normalizedEmail)) {
+    const hasValidSyntax =
+      Boolean(normalizedEmail) &&
+      STRICT_EMAIL_REGEX.test(normalizedEmail) &&
+      !localPart.startsWith(".") &&
+      !localPart.endsWith(".") &&
+      !localPart.includes("..") &&
+      /\.[a-zA-Z]{2,}$/.test(domain);
+
+    if (!hasValidSyntax) {
+      const msg = "Please enter a valid email address.";
       return res.status(400).json({
         valid: false,
-        reason: "invalid_format",
-        error: "Please enter a valid email address."
+        reason: msg,
+        error: msg
       });
     }
-
-    const domain = normalizedEmail.split("@")[1];
 
     if (isDisposableDomain(domain)) {
+      const msg = "Disposable or temporary email addresses are not allowed. Please use your original email.";
       return res.status(400).json({
         valid: false,
-        reason: "disposable",
-        error: "Disposable or temporary email addresses are not allowed. Please use your original email."
+        reason: msg,
+        error: msg
       });
     }
 
-    const mxRecords = await dns.resolveMx(domain);
-    const activeMx = Array.isArray(mxRecords)
-      ? mxRecords.filter((rec) => rec && rec.exchange && rec.exchange.trim() !== "" && rec.exchange !== ".")
-      : [];
+    let activeMx = [];
+    try {
+      const mxRecords = await Promise.race([
+        dns.resolveMx(domain),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(Object.assign(new Error("MX lookup timeout"), { code: "ETIMEOUT" })), 2500)
+        )
+      ]);
+      activeMx = Array.isArray(mxRecords)
+        ? mxRecords.filter((rec) => rec && rec.exchange && rec.exchange.trim() !== "" && rec.exchange !== ".")
+        : [];
+    } catch (mxErr) {
+      const code = mxErr?.code || "";
+      // If local UDP DNS transport is refused/blocked (e.g. restricted local network), verify via DNS-over-HTTPS MX lookup
+      if (code === "ECONNREFUSED" || code === "ETIMEOUT" || code === "EAI_AGAIN") {
+        try {
+          const dohController = new AbortController();
+          const dohTimer = setTimeout(() => dohController.abort(), 2000);
+          const dohRes = await fetch(
+            `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=MX`,
+            {
+              headers: { Accept: "application/dns-json" },
+              signal: dohController.signal
+            }
+          );
+          clearTimeout(dohTimer);
+          if (dohRes.ok) {
+            const dohJson = await dohRes.json();
+            if (dohJson?.Status === 0 && Array.isArray(dohJson?.Answer)) {
+              activeMx = dohJson.Answer.filter((ans) => ans && ans.type === 15 && ans.data);
+            }
+          }
+        } catch (dohErr) {
+          throw mxErr;
+        }
+      } else {
+        throw mxErr;
+      }
+    }
 
     if (activeMx.length === 0) {
+      const msg = "Please enter a real email address with a valid domain.";
       return res.status(400).json({
         valid: false,
-        reason: "no_mx",
-        error: `Email domain "${domain}" does not have active mail servers. Please use an original email.`
+        reason: msg,
+        error: msg
       });
     }
 
-    return res.json({
+    return res.status(200).json({
       valid: true,
       email: normalizedEmail,
       domain,
@@ -2855,10 +2905,11 @@ app.post("/api/verify-email-domain", async (req, res) => {
   } catch (err) {
     const code = err?.code || "";
     console.warn("Email MX verification rejected:", code, err?.message);
+    const msg = "Please enter a real email address with a valid domain.";
     return res.status(400).json({
       valid: false,
-      reason: "mx_lookup_failed",
-      error: "This email domain could not be verified with active mail servers (MX check failed). Please use a real email."
+      reason: msg,
+      error: msg
     });
   }
 });

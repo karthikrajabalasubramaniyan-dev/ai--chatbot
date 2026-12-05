@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
@@ -13,7 +13,7 @@ import {
   sendEmailVerification,
   reload
 } from "../firebase";
-import { API_BASE } from "../utils/apiConfig";
+import { fetchApi } from "../utils/apiConfig";
 
 const TRUSTED_OAUTH_PROVIDERS = ["google.com", "microsoft.com", "github.com"];
 
@@ -57,8 +57,24 @@ const DISPOSABLE_EMAIL_DOMAINS = new Set([
   "mailcatch.com",
   "mailexpire.com",
   "spam4.me",
-  "wegwerfmail.de"
+  "wegwerfmail.de",
+  "test.com",
+  "example.com",
+  "fake.com"
 ]);
+
+const STRICT_EMAIL_REGEX =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+
+function isStrictValidEmail(normalizedEmail) {
+  if (!normalizedEmail || !STRICT_EMAIL_REGEX.test(normalizedEmail)) return false;
+  const [localPart = "", domain = ""] = normalizedEmail.split("@");
+  if (!localPart || !domain) return false;
+  if (localPart.startsWith(".") || localPart.endsWith(".") || localPart.includes("..")) {
+    return false;
+  }
+  return /\.[a-zA-Z]{2,}$/.test(domain);
+}
 
 function isDisposableEmailDomain(domain) {
   if (!domain) return false;
@@ -133,10 +149,16 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
   const [loading, setLoading] = useState(false);
   const [socialLoading, setSocialLoading] = useState("");
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [showResendLink, setShowResendLink] = useState(false);
+  const unverifiedCredsRef = useRef(null);
 
+  // Only show secondary pending-verification gate when Firebase still holds an active unverified session (e.g. reload)
   const pendingUser =
-    unverifiedUser ||
-    (auth.currentUser && !isUserVerified(auth.currentUser) ? auth.currentUser : null);
+    !loading && auth.currentUser && !isUserVerified(auth.currentUser)
+      ? auth.currentUser
+      : !loading && unverifiedUser && auth.currentUser
+        ? unverifiedUser
+        : null;
 
   const setStatusMessage = (text, error = false) => {
     setMessage(text);
@@ -147,19 +169,19 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
     e.preventDefault();
     setMessage("");
     setIsError(false);
+    setShowResendLink(false);
 
     const normalizedEmail = email.trim().toLowerCase();
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-    if (!emailRegex.test(normalizedEmail)) {
+    if (!isStrictValidEmail(normalizedEmail)) {
       setStatusMessage("Please enter a valid email address.", true);
       return;
     }
 
     const domain = normalizedEmail.split("@")[1];
-    if (isSignup && isDisposableEmailDomain(domain)) {
+    if (isDisposableEmailDomain(domain)) {
       setStatusMessage(
-        "Disposable or temporary email addresses are not permitted. Please use your original email.",
+        "Disposable or fake email domains are not allowed. Please use your real email address.",
         true
       );
       return;
@@ -169,10 +191,10 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
 
     try {
       if (isSignup) {
-        // Verify original email domain & active MX records on backend before creating account
+        // Verify original email domain & active DNS MX records on backend before creating account
         let domainCheckRes;
         try {
-          domainCheckRes = await fetch(`${API_BASE}/api/verify-email-domain`, {
+          domainCheckRes = await fetchApi("/api/validate-email", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ email: normalizedEmail })
@@ -188,8 +210,9 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
         const domainData = await domainCheckRes.json().catch(() => ({}));
         if (!domainCheckRes.ok || !domainData.valid) {
           setStatusMessage(
-            domainData.error ||
-            "Could not verify this email domain. Please use a valid, original email address.",
+            domainData.reason ||
+              domainData.error ||
+              "Please enter a real email address with a valid domain.",
             true
           );
           return;
@@ -202,8 +225,14 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
         );
 
         await sendEmailVerification(credential.user);
+        await signOut(auth);
+
+        setIsSignup(false);
+        setPassword("");
+        setShowResendLink(false);
+        unverifiedCredsRef.current = null;
         setStatusMessage(
-          `Verification link sent to ${normalizedEmail}. Please verify your inbox to continue.`,
+          "Verification link sent to your email! Please verify your inbox and then Sign In.",
           false
         );
       } else {
@@ -214,11 +243,19 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
         );
 
         if (!isUserVerified(credential.user)) {
+          unverifiedCredsRef.current = {
+            email: normalizedEmail,
+            password
+          };
+          await signOut(auth);
+          setShowResendLink(true);
           setStatusMessage(
-            "Your email is not verified yet. Please check your inbox and verify to access VEXA.",
+            "Email not verified yet. Please check your inbox (and spam folder) to verify your email.",
             true
           );
         } else {
+          unverifiedCredsRef.current = null;
+          setShowResendLink(false);
           setStatusMessage("Login successful!", false);
         }
       }
@@ -276,17 +313,35 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
   };
 
   const handleResendVerification = async () => {
-    if (!pendingUser || verifyBusy) return;
+    if (verifyBusy) return;
+    const savedCreds = unverifiedCredsRef.current;
+    if (!pendingUser && !savedCreds) return;
+
     setVerifyBusy(true);
     setMessage("");
     setIsError(false);
 
     try {
-      await sendEmailVerification(pendingUser);
-      setStatusMessage(
-        `Verification email resent to ${pendingUser.email}. Check your Inbox and Spam folder.`,
-        false
-      );
+      if (pendingUser) {
+        await sendEmailVerification(pendingUser);
+        setStatusMessage(
+          `Verification email resent to ${pendingUser.email}. Check your Inbox and Spam folder.`,
+          false
+        );
+      } else if (savedCreds) {
+        const cred = await signInWithEmailAndPassword(
+          auth,
+          savedCreds.email,
+          savedCreds.password
+        );
+        await sendEmailVerification(cred.user);
+        await signOut(auth);
+        setShowResendLink(false);
+        setStatusMessage(
+          `Verification link resent to ${savedCreds.email}! Please verify your inbox and then Sign In.`,
+          false
+        );
+      }
     } catch (error) {
       if (error.code === "auth/too-many-requests") {
         setStatusMessage(
@@ -464,6 +519,19 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
           </p>
         )}
 
+        {showResendLink && (
+          <div style={{ marginTop: "8px", textAlign: "center" }}>
+            <button
+              type="button"
+              className="vexa-switch-button"
+              onClick={handleResendVerification}
+              disabled={verifyBusy || isBusy}
+            >
+              {verifyBusy ? "Resending verification..." : "Resend Verification Email"}
+            </button>
+          </div>
+        )}
+
         <div className="vexa-auth-divider">
           <span>OR CONTINUE WITH</span>
         </div>
@@ -554,6 +622,8 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
               setIsSignup(!isSignup);
               setMessage("");
               setIsError(false);
+              setShowResendLink(false);
+              unverifiedCredsRef.current = null;
               setEmail("");
               setPassword("");
             }}

@@ -252,12 +252,12 @@ export default function App() {
     const savedConvs = readScopedJson(keys.conversations, []);
     const scopedLocalConvs = Array.isArray(savedConvs)
       ? savedConvs
-          .filter((c) => c && c.id && (!c.userId || c.userId === verifiedUid))
-          .map((c) => ({
-            ...c,
-            userId: verifiedUid,
-            isPinned: c.isPinned || normalizedPinned.includes(c.id)
-          }))
+        .filter((c) => c && c.id && (!c.userId || c.userId === verifiedUid))
+        .map((c) => ({
+          ...c,
+          userId: verifiedUid,
+          isPinned: c.isPinned || normalizedPinned.includes(c.id)
+        }))
       : [];
     setConversations(scopedLocalConvs);
 
@@ -569,9 +569,9 @@ export default function App() {
     const isImage = attachment && attachment.mimeType?.startsWith("image/");
     const imageBase64Url = isImage
       ? attachment.image ||
-        (attachment.data
-          ? `data:${attachment.mimeType};base64,${attachment.data}`
-          : null)
+      (attachment.data
+        ? `data:${attachment.mimeType};base64,${attachment.data}`
+        : null)
       : null;
 
     const userContent = attachment
@@ -833,11 +833,11 @@ export default function App() {
     try {
       const payloadAttachment = attachment
         ? {
-            data: attachment.data,
-            mimeType: attachment.mimeType,
-            extractedText: attachment.extractedText,
-            fileName: attachment.fileName
-          }
+          data: attachment.data,
+          mimeType: attachment.mimeType,
+          extractedText: attachment.extractedText,
+          fileName: attachment.fileName
+        }
         : null;
 
       const response = await fetchApi("/api/study-agent", {
@@ -1102,7 +1102,6 @@ export default function App() {
   if (!activeUser || !isUserVerified(activeUser)) {
     return (
       <Login
-        key={authVersion}
         unverifiedUser={
           activeUser && !isUserVerified(activeUser) ? activeUser : null
         }
