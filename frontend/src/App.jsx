@@ -90,7 +90,7 @@ export default function App() {
   const [theme, setTheme] = useState("obsidian-emerald");
   const [preferredLanguage, setPreferredLanguage] = useState("auto");
 
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
   // AI Model & Personalization States (Default to Groq 70B)
