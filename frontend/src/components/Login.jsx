@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut
 } from "firebase/auth";
 import {
@@ -149,6 +150,7 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
   const [loading, setLoading] = useState(false);
   const [socialLoading, setSocialLoading] = useState("");
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
   const [showResendLink, setShowResendLink] = useState(false);
   const unverifiedCredsRef = useRef(null);
 
@@ -395,6 +397,67 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
     }
   };
 
+  const handleForgotPassword = async () => {
+    if (resetBusy || loading || Boolean(socialLoading)) return;
+    setShowResendLink(false);
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setStatusMessage(
+        "Please enter your email address first to reset your password.",
+        true
+      );
+      return;
+    }
+
+    if (!isStrictValidEmail(normalizedEmail)) {
+      setStatusMessage("Please enter a valid email address.", true);
+      return;
+    }
+
+    const domain = normalizedEmail.split("@")[1];
+    if (isDisposableEmailDomain(domain)) {
+      setStatusMessage(
+        "Disposable or fake email domains are not allowed. Please use your real email address.",
+        true
+      );
+      return;
+    }
+
+    setResetBusy(true);
+    setMessage("");
+    setIsError(false);
+
+    try {
+      await sendPasswordResetEmail(auth, normalizedEmail);
+      setStatusMessage(
+        "If an account exists for this email, a password reset link has been sent. Please check your inbox and spam folder.",
+        false
+      );
+    } catch (error) {
+      if (error.code === "auth/user-not-found") {
+        setStatusMessage(
+          "If an account exists for this email, a password reset link has been sent. Please check your inbox and spam folder.",
+          false
+        );
+      } else if (error.code === "auth/too-many-requests") {
+        setStatusMessage(
+          "Too many password reset requests. Please wait a few minutes before trying again.",
+          true
+        );
+      } else if (error.code === "auth/invalid-email") {
+        setStatusMessage("Please enter a valid email address.", true);
+      } else {
+        setStatusMessage(
+          error.message || "Failed to send password reset email.",
+          true
+        );
+      }
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
   // Verified Email Gate Screen
   if (pendingUser) {
     return (
@@ -456,7 +519,7 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
     );
   }
 
-  const isBusy = loading || Boolean(socialLoading);
+  const isBusy = loading || Boolean(socialLoading) || resetBusy;
 
   return (
     <div className="vexa-auth-container">
@@ -485,7 +548,27 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
           </div>
 
           <div className="vexa-input-group">
-            <label htmlFor="vexa-password">Password</label>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                width: "100%"
+              }}
+            >
+              <label htmlFor="vexa-password">Password</label>
+              {!isSignup && (
+                <button
+                  type="button"
+                  className="vexa-switch-button"
+                  style={{ fontSize: "0.82rem", marginLeft: 0 }}
+                  onClick={handleForgotPassword}
+                  disabled={isBusy}
+                >
+                  {resetBusy ? "Sending reset link..." : "Forgot password?"}
+                </button>
+              )}
+            </div>
             <input
               id="vexa-password"
               type="password"
