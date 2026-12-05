@@ -52,6 +52,7 @@ export default function VexaVoiceAgent({
   gemSystemPrompt = "",
   preferredLanguage = "auto",
   voiceSettings = { voice: "ta-IN", speed: 1.0, bargeIn: true },
+  agentMode = false,
   onAppendVoiceTurn
 }) {
   // States: "listening" | "transcribing" | "thinking" | "speaking" | "muted" | "error"
@@ -100,6 +101,7 @@ export default function VexaVoiceAgent({
     customInstructions,
     gemSystemPrompt,
     preferredLanguage,
+    agentMode,
     onAppendVoiceTurn
   });
   latestCallbacksRef.current = {
@@ -108,6 +110,7 @@ export default function VexaVoiceAgent({
     customInstructions,
     gemSystemPrompt,
     preferredLanguage,
+    agentMode,
     onAppendVoiceTurn
   };
 
@@ -481,17 +484,22 @@ export default function VexaVoiceAgent({
         customInstructions: activeInstructions,
         gemSystemPrompt: activeGemPrompt,
         preferredLanguage: activeLang,
+        agentMode: activeAgentMode,
         onAppendVoiceTurn: appendTurnFn
       } = latestCallbacksRef.current;
 
       const isGroq =
         activeModel === "groq" ||
         activeModel === "groq-oss" ||
+        activeModel === "vexa-agent-pro" ||
         activeModel === "hf";
       const groqModelParam =
-        activeModel === "groq-oss"
-          ? "openai/gpt-oss-20b"
-          : "llama-3.3-70b-versatile";
+        activeModel === "vexa-agent-pro"
+          ? "vexa-agent-pro"
+          : activeModel === "groq-oss"
+            ? "openai/gpt-oss-20b"
+            : "llama-3.3-70b-versatile";
+      const effectiveVoiceAgentMode = Boolean(activeAgentMode || activeModel === "vexa-agent-pro");
       const recentHistory = sessionTurnHistoryRef.current.slice(-16);
 
       const handleTtsStateChange = (audioState, detail) => {
@@ -568,6 +576,7 @@ export default function VexaVoiceAgent({
             model: isGroq ? groqModelParam : activeModel,
             liveWeb: true,
             isVoiceTurn: true,
+            agentMode: effectiveVoiceAgentMode,
             customInstructions: activeInstructions,
             gemSystemPrompt: activeGemPrompt,
             preferredLanguage: activeLang
@@ -766,6 +775,7 @@ export default function VexaVoiceAgent({
             model: isGroq ? groqModelParam : activeModel,
             liveWeb: true,
             isVoiceTurn: true,
+            agentMode: effectiveVoiceAgentMode,
             customInstructions: activeInstructions,
             gemSystemPrompt: activeGemPrompt,
             preferredLanguage: activeLang

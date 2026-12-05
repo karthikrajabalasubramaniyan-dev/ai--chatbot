@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Copy, Check, Volume2, VolumeX, Globe } from "lucide-react";
+import { Copy, Check, Volume2, VolumeX, Globe, Download, FileCode } from "lucide-react";
 import { playNeuralTTS, stopAudio, subscribeAudioState, getPreferredVoiceLang } from "../utils/audioService";
 
 // Preprocess markdown to ensure table blocks have proper newline boundaries, matching columns and blank lines
@@ -69,6 +69,7 @@ function preprocessMarkdown(content) {
 function formatModelLabel(model) {
   if (!model || typeof model !== "string") return null;
   const lower = model.toLowerCase();
+  if (lower === "vexa-agent-pro") return "VEXA-Agent-Pro";
   if (lower.includes("llama-3.3-70b") || lower === "groq") return "Groq 70B";
   if (lower.includes("gpt-oss-20b") || lower === "groq-oss") return "Groq GPT-OSS 20B";
   if (lower.includes("gpt-oss-120b")) return "Groq GPT-OSS 120B";
@@ -105,6 +106,148 @@ function VexaMiniEmblem() {
         />
       </svg>
     </span>
+  );
+}
+
+// Parse markdown into normal markdown chunks and consecutive file-tagged code blocks (`lang:path/to/file.ext`)
+function splitMarkdownAndFileGroups(content) {
+  if (!content || typeof content !== "string") return [{ type: "markdown", content: "" }];
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const segments = [];
+  let mdBuffer = [];
+  let fileGroup = [];
+
+  const flushMd = () => {
+    if (mdBuffer.length > 0) {
+      const text = mdBuffer.join("\n").trim();
+      if (text) segments.push({ type: "markdown", content: mdBuffer.join("\n") });
+      mdBuffer = [];
+    }
+  };
+
+  const flushFileGroup = () => {
+    if (fileGroup.length > 0) {
+      segments.push({ type: "fileGroup", files: fileGroup });
+      fileGroup = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^```([a-zA-Z0-9_+-]+):([^\s`]+)\s*$/);
+    if (fenceMatch) {
+      const lang = fenceMatch[1];
+      const filePath = fenceMatch[2].trim();
+      if (filePath.includes(".") || filePath.includes("/")) {
+        flushMd();
+        const codeLines = [];
+        let j = i + 1;
+        while (j < lines.length && !/^```\s*$/.test(lines[j])) {
+          codeLines.push(lines[j]);
+          j++;
+        }
+        fileGroup.push({
+          language: lang,
+          filePath,
+          fileName: filePath.split("/").pop() || filePath,
+          code: codeLines.join("\n")
+        });
+        i = j;
+        continue;
+      }
+    }
+
+    if (fileGroup.length > 0) {
+      if (line.trim() === "") {
+        continue;
+      }
+      flushFileGroup();
+    }
+    mdBuffer.push(line);
+  }
+
+  flushFileGroup();
+  flushMd();
+
+  return segments.length > 0 ? segments : [{ type: "markdown", content }];
+}
+
+function MultiFileCodeTabs({ files }) {
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [copiedIdx, setCopiedIdx] = useState(null);
+
+  const safeIdx = activeIdx < files.length ? activeIdx : 0;
+  const activeFile = files[safeIdx];
+
+  const handleCopyFile = () => {
+    if (!activeFile) return;
+    navigator.clipboard.writeText(activeFile.code);
+    setCopiedIdx(safeIdx);
+    setTimeout(() => setCopiedIdx(null), 2000);
+  };
+
+  const handleDownloadFile = () => {
+    if (!activeFile) return;
+    const blob = new Blob([activeFile.code], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = activeFile.fileName || "code.txt";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  return (
+    <div className="code-block-wrapper multi-file-code-card">
+      <div className="multi-file-header">
+        <div className="multi-file-tabs" role="tablist">
+          {files.map((file, idx) => (
+            <button
+              key={`${file.filePath}-${idx}`}
+              type="button"
+              role="tab"
+              aria-selected={idx === safeIdx}
+              className={`multi-file-tab ${idx === safeIdx ? "active" : ""}`}
+              onClick={() => setActiveIdx(idx)}
+              title={file.filePath}
+            >
+              <FileCode size={12} />
+              <span>{file.filePath}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="multi-file-actions">
+          <button
+            type="button"
+            onClick={handleCopyFile}
+            className={`copy-code-btn ${copiedIdx === safeIdx ? "copied" : ""}`}
+            title="Copy active file"
+          >
+            {copiedIdx === safeIdx ? <Check size={12} /> : <Copy size={12} />}
+            <span>{copiedIdx === safeIdx ? "Copied" : "Copy File"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadFile}
+            className="copy-code-btn download-file-btn"
+            title={`Download ${activeFile.fileName}`}
+          >
+            <Download size={12} />
+            <span>Download File</span>
+          </button>
+        </div>
+      </div>
+
+      <pre>
+        <code className={activeFile.language ? `language-${activeFile.language}` : undefined}>
+          {activeFile.code}
+        </code>
+      </pre>
+    </div>
   );
 }
 
@@ -165,9 +308,9 @@ export default function MessageItem({ message }) {
 
   const formattedTime = message.timestamp
     ? new Date(message.timestamp).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit"
-      })
+      hour: "2-digit",
+      minute: "2-digit"
+    })
     : "";
 
   const modelLabel = formatModelLabel(message.model);
@@ -253,9 +396,19 @@ export default function MessageItem({ message }) {
 
         {/* Borderless Editorial Markdown Body */}
         <div className="ai-response-content markdown-content">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-            {preprocessMarkdown(message.content)}
-          </ReactMarkdown>
+          {splitMarkdownAndFileGroups(preprocessMarkdown(message.content)).map((segment, idx) =>
+            segment.type === "fileGroup" ? (
+              <MultiFileCodeTabs key={`fg-${idx}`} files={segment.files} />
+            ) : (
+              <ReactMarkdown
+                key={`md-${idx}`}
+                remarkPlugins={[remarkGfm]}
+                components={markdownComponents}
+              >
+                {segment.content}
+              </ReactMarkdown>
+            )
+          )}
         </div>
 
         {/* Minimal Action Bar Below AI Response */}

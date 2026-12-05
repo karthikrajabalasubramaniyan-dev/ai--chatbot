@@ -107,6 +107,7 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState("general");
   const [isVoiceAgentOpen, setIsVoiceAgentOpen] = useState(false);
+  const [agentMode, setAgentMode] = useState(false);
 
   const activeUidRef = useRef(null);
   const hydratedUidRef = useRef(null);
@@ -555,7 +556,8 @@ export default function App() {
     text,
     attachment,
     modelOverride,
-    liveWeb = true
+    liveWeb = true,
+    agentModeOverride
   ) => {
     const cleanText = (text || "").trim();
     const requestUid = verifiedUid || auth.currentUser?.uid;
@@ -653,9 +655,13 @@ export default function App() {
       }));
 
       const effectiveModel = modelOverride || selectedModel || "groq";
+      const effectiveAgentMode = Boolean(
+        agentModeOverride ?? (agentMode || effectiveModel === "vexa-agent-pro")
+      );
       const isGroq =
         effectiveModel === "groq" ||
         effectiveModel === "groq-oss" ||
+        effectiveModel === "vexa-agent-pro" ||
         effectiveModel === "hf" ||
         effectiveModel === "huggingface";
       const endpointPath = isGroq ? "/api/groq-chat" : "/api/v1/chat";
@@ -682,7 +688,9 @@ export default function App() {
       }
 
       let groqModelParam = "llama-3.3-70b-versatile";
-      if (effectiveModel === "groq-oss") {
+      if (effectiveModel === "vexa-agent-pro") {
+        groqModelParam = "vexa-agent-pro";
+      } else if (effectiveModel === "groq-oss") {
         groqModelParam = "openai/gpt-oss-20b";
       } else if (effectiveModel === "groq" || effectiveModel === "groq-70b") {
         groqModelParam = "llama-3.3-70b-versatile";
@@ -699,6 +707,7 @@ export default function App() {
         image: isImage ? imageBase64Url : null,
         images: isImage && imageBase64Url ? [imageBase64Url] : [],
         liveWeb: liveWeb !== false,
+        agentMode: effectiveAgentMode,
         customInstructions: memory,
         gemSystemPrompt: activeGem?.systemPrompt || "",
         preferredLanguage
@@ -1183,6 +1192,8 @@ export default function App() {
         isSidebarOpen={isSidebarOpen}
         activeModel={selectedModel}
         onChangeModel={setSelectedModel}
+        agentMode={agentMode}
+        onToggleAgentMode={() => setAgentMode((prev) => !prev)}
         onStudyAgent={handleStudyAgent}
         activeWorkspace={activeWorkspace}
         onSelectWorkspace={setActiveWorkspace}
@@ -1203,6 +1214,7 @@ export default function App() {
         gemSystemPrompt={activeGem?.systemPrompt || ""}
         preferredLanguage={preferredLanguage}
         voiceSettings={voiceSettings}
+        agentMode={agentMode || selectedModel === "vexa-agent-pro"}
         onAppendVoiceTurn={handleAppendVoiceTurn}
       />
 

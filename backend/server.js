@@ -389,7 +389,7 @@ app.post(["/api/personalization", "/api/v1/personalization"], (req, res) => {
 // -------------------------------------------------------------
 // SHARED HELPER: build the 25-year knowledge system prompt
 // -------------------------------------------------------------
-function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn } = {}) {
+function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn, agentMode } = {}) {
   const sections = [];
 
   if (preferredLanguage) {
@@ -434,6 +434,14 @@ function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, prefe
   * Google Maps: https://www.google.com/maps/search/?api=1&query=<url_encoded_place>
   * Google Search: https://www.google.com/search?q=<url_encoded_query>
 - Only include [[ACTION:OPEN_URL|...]] when the user clearly asks to open, launch, play, or search externally.`);
+
+  if (agentMode) {
+    sections.push(`AUTONOMOUS VEXA CODING AGENT MODE ACTIVE:
+- You are operating in Autonomous Software Engineering Agent Mode.
+- Break complex coding or system tasks into concise, clear execution steps: **Plan** -> **Implementation** -> **Verification**.
+- Format every file deliverable or multi-file change using explicit fenced code blocks tagged with the language and file path (for example: \`\`\`python:main.py or \`\`\`jsx:src/App.jsx).
+- Provide complete, runnable code in each file block without placeholder omissions ("// ...rest of file"), and finish with exact verification steps or commands.`);
+  }
 
   if (isVoiceTurn) {
     sections.push(`LIVE VOICE TURN MODE (REAL-TIME CONVERSATIONAL COMPANION):
@@ -554,7 +562,7 @@ async function fetchLiveSearchContext(query) {
 // AI PROVIDER GENERATION FUNCTIONS
 // -------------------------------------------------------------
 
-async function generateGroqResponse(apiKey, { message, history, liveSearch = true, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false }) {
+async function generateGroqResponse(apiKey, { message, history, liveSearch = true, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false, agentMode = false }) {
   const Groq = require("groq-sdk");
   const groq = new Groq({ apiKey });
 
@@ -569,7 +577,7 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
       role: "system",
       content: buildKnowledgeSystemPrompt(
         "VEXA, an advanced AI intelligence assistant created and built by Karthik Raja",
-        { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn }
+        { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn, agentMode }
       )
     }
   ];
@@ -627,7 +635,7 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
   return completion?.choices?.[0]?.message?.content || "";
 }
 
-async function generateGeminiResponse(apiKey, { message, history, attachment, useGrounding = true, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false }) {
+async function generateGeminiResponse(apiKey, { message, history, attachment, useGrounding = true, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false, agentMode = false }) {
   const { GoogleGenerativeAI } = require("@google/generative-ai");
   const genAI = new GoogleGenerativeAI(apiKey);
 
@@ -645,7 +653,7 @@ async function generateGeminiResponse(apiKey, { message, history, attachment, us
 
   const systemPrompt = buildKnowledgeSystemPrompt(
     "VEXA, an advanced AI intelligence assistant created and built by Karthik Raja",
-    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn }
+    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn, agentMode }
   );
 
   // Models that support googleSearch grounding (Gemini 1.5+)
@@ -717,10 +725,10 @@ async function generateGeminiResponse(apiKey, { message, history, attachment, us
   return responseText || "";
 }
 
-async function generateOpenAiResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false }) {
+async function generateOpenAiResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false, agentMode = false }) {
   const systemPrompt = buildKnowledgeSystemPrompt(
     "VEXA, an advanced AI assistant created and built by Karthik Raja",
-    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn }
+    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn, agentMode }
   );
 
   const messages = [
@@ -796,10 +804,10 @@ async function generateOpenAiResponse(apiKey, { message, history, attachment, cu
   return responseText || "";
 }
 
-async function generateClaudeResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false }) {
+async function generateClaudeResponse(apiKey, { message, history, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false, agentMode = false }) {
   const systemPrompt = buildKnowledgeSystemPrompt(
     "VEXA, an advanced AI assistant created and built by Karthik Raja",
-    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn }
+    { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn, agentMode }
   );
 
   const rawMessages = [];
@@ -950,7 +958,8 @@ async function handleChatRequest(req, res) {
     customInstructions,
     gemSystemPrompt,
     preferredLanguage,
-    isVoiceTurn = false
+    isVoiceTurn = false,
+    agentMode = false
   } = body;
   const userId = extractUserId(req);
   console.log(
@@ -987,10 +996,11 @@ async function handleChatRequest(req, res) {
   const effectivePreferredLanguage = preferredLanguage || savedPers.preferredLanguage || "auto";
 
   const activeModel = (model || settings.defaultModel || "groq").toLowerCase();
-  trackUserRequestContext(userId, session_id, { model: activeModel, endpoint: "/api/v1/chat" });
+  const isAgentActive = Boolean(agentMode) || activeModel === "vexa-agent-pro";
+  trackUserRequestContext(userId, session_id, { model: activeModel, agentMode: isAgentActive, endpoint: "/api/v1/chat" });
 
   // Resolve API Key for requested model
-  const apiKey = resolveApiKey(activeModel, settings);
+  const apiKey = resolveApiKey(activeModel === "vexa-agent-pro" ? "groq" : activeModel, settings);
   const isPlaceholder = isPlaceholderKey(apiKey);
 
   const aiPayload = {
@@ -1003,7 +1013,8 @@ async function handleChatRequest(req, res) {
     customInstructions: effectiveCustomInstructions,
     gemSystemPrompt: gemSystemPrompt || "",
     preferredLanguage: effectivePreferredLanguage,
-    isVoiceTurn: Boolean(isVoiceTurn)
+    isVoiceTurn: Boolean(isVoiceTurn),
+    agentMode: isAgentActive
   };
 
   // Determine priority order of models to attempt (requested model first, then any other configured live models)
@@ -1110,10 +1121,13 @@ async function handleGroqChatRequest(req, res) {
     attachment,
     model: requestedModel,
     customInstructions,
-    gemSystemPrompt,
-    preferredLanguage,
-    isVoiceTurn = false
+    gemSystemPrompt: rawGroqGemPrompt,
+    preferredLanguage: rawGroqPreferredLanguage,
+    isVoiceTurn = false,
+    agentMode = false
   } = body;
+  const isGroqAgentMode =
+    Boolean(agentMode) || String(requestedModel || "").toLowerCase() === "vexa-agent-pro";
   const userId = extractUserId(req);
   console.log(
     `[API] ${req.method} ${req.originalUrl} | uid=${userId || "anon"} | model=${requestedModel || "groq"} | msgLen=${typeof message === "string" ? message.length : 0}`
@@ -1124,7 +1138,7 @@ async function handleGroqChatRequest(req, res) {
     return res.status(400).json({ error: "Message or image is required" });
   }
 
-  trackUserRequestContext(userId, session_id, { model: requestedModel || "groq", endpoint: "/api/groq-chat" });
+  trackUserRequestContext(userId, session_id, { model: requestedModel || "groq", agentMode: isGroqAgentMode, endpoint: "/api/groq-chat" });
 
   const savedPers = userId ? readPersonalization(userId) : {};
   const effectiveCustomInstructions =
@@ -1133,8 +1147,8 @@ async function handleGroqChatRequest(req, res) {
       : (savedPers.aboutYou || savedPers.responseStyle
         ? { aboutYou: savedPers.aboutYou, responseStyle: savedPers.responseStyle }
         : null);
-  const effectivePreferredLanguage = preferredLanguage || savedPers.preferredLanguage || "auto";
-  const effectiveGemPrompt = gemSystemPrompt || "";
+  const effectivePreferredLanguage = rawGroqPreferredLanguage || savedPers.preferredLanguage || "auto";
+  const effectiveGemPrompt = rawGroqGemPrompt || "";
 
   // Extract attached image if present (via image, images, or attachment)
   const rawImage = image || (Array.isArray(images) && images[0]) || (attachment && attachment.data ? `data:${attachment.mimeType || 'image/jpeg'};base64,${attachment.data}` : null);
@@ -1232,7 +1246,8 @@ async function handleGroqChatRequest(req, res) {
           customInstructions: effectiveCustomInstructions,
           gemSystemPrompt: effectiveGemPrompt,
           preferredLanguage: effectivePreferredLanguage,
-          isVoiceTurn: Boolean(isVoiceTurn)
+          isVoiceTurn: Boolean(isVoiceTurn),
+          agentMode: isGroqAgentMode
         }
       )
     }
@@ -1262,10 +1277,12 @@ async function handleGroqChatRequest(req, res) {
     content: userContent
   });
 
-  // Candidate models: Groq vision models if image is attached, else standard Groq cascade
+  // Candidate models: Groq vision models if image is attached, else standard/agent Groq cascade
   let primaryModel = "llama-3.3-70b-versatile";
   if (requestedModel) {
-    if (requestedModel === "groq-oss" || requestedModel === "openai/gpt-oss-20b") {
+    if (requestedModel === "vexa-agent-pro") {
+      primaryModel = "llama-3.3-70b-versatile";
+    } else if (requestedModel === "groq-oss" || requestedModel === "openai/gpt-oss-20b") {
       primaryModel = "openai/gpt-oss-20b";
     } else if (requestedModel === "openai/gpt-oss-120b") {
       primaryModel = "openai/gpt-oss-120b";
@@ -1278,6 +1295,7 @@ async function handleGroqChatRequest(req, res) {
 
   const defaultCascade = [
     primaryModel,
+    ...(isGroqAgentMode ? ["openai/gpt-oss-120b"] : []),
     ...(primaryModel === "openai/gpt-oss-20b" ? ["openai/gpt-oss-120b"] : []),
     "llama-3.3-70b-versatile",
     "openai/gpt-oss-20b",
@@ -1309,8 +1327,8 @@ async function handleGroqChatRequest(req, res) {
         body: JSON.stringify({
           model: modelId,
           messages: messages,
-          max_tokens: isVoiceTurn ? 420 : 1024,
-          temperature: 0.7
+          max_tokens: isVoiceTurn ? 420 : (isGroqAgentMode ? 2048 : 1024),
+          temperature: isGroqAgentMode ? 0.35 : 0.7
         })
       });
 
@@ -1432,8 +1450,11 @@ async function handleVoiceStreamRequest(req, res) {
     model: requestedModel,
     customInstructions,
     gemSystemPrompt,
-    preferredLanguage
+    preferredLanguage,
+    agentMode = false
   } = body;
+  const isVoiceAgentMode =
+    Boolean(agentMode) || String(requestedModel || "").toLowerCase() === "vexa-agent-pro";
 
   const userId = extractUserId(req);
   const effectiveMessage = typeof message === "string" ? message.trim() : "";
@@ -1508,7 +1529,8 @@ async function handleVoiceStreamRequest(req, res) {
           customInstructions: effectiveCustomInstructions,
           gemSystemPrompt: effectiveGemPrompt,
           preferredLanguage: effectivePreferredLanguage,
-          isVoiceTurn: true
+          isVoiceTurn: true,
+          agentMode: isVoiceAgentMode
         }
       )
     }
@@ -1670,6 +1692,350 @@ async function handleVoiceStreamRequest(req, res) {
 }
 
 app.post(["/api/voice-stream", "/api/v1/voice-stream"], asyncHandler(handleVoiceStreamRequest));
+
+// -------------------------------------------------------------
+// OPENAI-COMPATIBLE CODING EXTENSION API
+// GET /v1/models & POST /v1/chat/completions (supports Cline, Kilo Code, etc.)
+// -------------------------------------------------------------
+app.get(["/v1/models", "/api/v1/models"], (req, res) => {
+  return res.status(200).json({
+    object: "list",
+    data: [
+      { id: "vexa-agent-pro", object: "model", owned_by: "vexa" },
+      { id: "llama-3.3-70b-versatile", object: "model", owned_by: "groq" },
+      { id: "openai/gpt-oss-20b", object: "model", owned_by: "groq" },
+      { id: "openai/gpt-oss-120b", object: "model", owned_by: "groq" },
+      { id: "gemini-2.5-flash", object: "model", owned_by: "google" }
+    ]
+  });
+});
+
+async function handleOpenAiCompatibleCompletions(req, res) {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const {
+    model: requestedModel = "vexa-agent-pro",
+    messages: rawMessages = [],
+    stream = false,
+    temperature,
+    max_tokens,
+    agentMode
+  } = body;
+
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+    return res.status(400).json({
+      error: {
+        message: "messages array is required",
+        type: "invalid_request_error"
+      }
+    });
+  }
+
+  const userId = extractUserId(req);
+  const settings = readSettings(userId);
+  const authHeader = req.headers.authorization || "";
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+
+  const isVexaAgent =
+    Boolean(agentMode) ||
+    String(requestedModel).toLowerCase().includes("vexa-agent") ||
+    rawMessages.some(
+      (m) => m?.role === "system" && typeof m.content === "string" && m.content.length > 0
+    );
+
+  // Use server GROQ_API_KEY (or valid Groq bearer token if supplied)
+  const groqKey =
+    (bearerToken.startsWith("gsk_") ? bearerToken : "") ||
+    resolveApiKey("groq", settings).trim();
+
+  const normalizedMessages = rawMessages
+    .filter((m) => m && m.role && m.content !== undefined && m.content !== null)
+    .map((m) => ({
+      role: m.role,
+      content:
+        typeof m.content === "string"
+          ? m.content
+          : Array.isArray(m.content)
+            ? m.content
+                .map((part) => (typeof part === "string" ? part : part?.text || ""))
+                .join("\n")
+            : String(m.content)
+    }));
+
+  // Inject concise VEXA coding guidelines only if no system message was supplied by external extension
+  const hasSystem = normalizedMessages.some((m) => m.role === "system");
+  if (!hasSystem) {
+    normalizedMessages.unshift({
+      role: "system",
+      content: buildKnowledgeSystemPrompt(
+        "VEXA-Agent-Pro, an autonomous coding and actions assistant created by Karthik Raja",
+        { agentMode: isVexaAgent }
+      )
+    });
+  } else if (agentMode === true) {
+    normalizedMessages[0] = {
+      ...normalizedMessages[0],
+      content: `${normalizedMessages[0].content}\n\n${buildPersonalizationSuffix({ agentMode: true })}`
+    };
+  }
+
+  let primaryModel = "llama-3.3-70b-versatile";
+  if (requestedModel === "groq-oss" || requestedModel === "openai/gpt-oss-20b") {
+    primaryModel = "openai/gpt-oss-20b";
+  } else if (requestedModel === "openai/gpt-oss-120b") {
+    primaryModel = "openai/gpt-oss-120b";
+  } else if (requestedModel && requestedModel !== "vexa-agent-pro" && !String(requestedModel).startsWith("gpt-4") && !String(requestedModel).startsWith("gemini")) {
+    primaryModel = requestedModel;
+  }
+
+  const candidateModels = [
+    ...new Set([
+      primaryModel,
+      "llama-3.3-70b-versatile",
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b",
+      "qwen/qwen3.8-27b",
+      "llama-3.1-8b-instant"
+    ])
+  ];
+
+  const completionId = `chatcmpl-vexa-${Date.now()}`;
+  const createdTs = Math.floor(Date.now() / 1000);
+  const resolvedTemp = Number.isFinite(Number(temperature)) ? Number(temperature) : 0.35;
+  const resolvedMaxTokens = Number.isFinite(Number(max_tokens)) && Number(max_tokens) > 0
+    ? Number(max_tokens)
+    : 2048;
+
+  console.log(
+    `[API] POST ${req.originalUrl} | model=${requestedModel} | stream=${Boolean(stream)} | msgs=${normalizedMessages.length}`
+  );
+
+  if (stream) {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    const upstreamAbort = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        try {
+          upstreamAbort.abort();
+        } catch (_) {}
+      }
+    });
+
+    const writeChunk = (delta, finishReason = null, modelUsed = primaryModel) => {
+      if (res.writableEnded) return;
+      const chunkPayload = {
+        id: completionId,
+        object: "chat.completion.chunk",
+        created: createdTs,
+        model: modelUsed,
+        choices: [
+          {
+            index: 0,
+            delta,
+            finish_reason: finishReason
+          }
+        ]
+      };
+      res.write(`data: ${JSON.stringify(chunkPayload)}\n\n`);
+    };
+
+    try {
+      let emittedAny = false;
+      let usedModel = primaryModel;
+
+      if (groqKey && !isPlaceholderKey(groqKey)) {
+        for (const modelId of candidateModels) {
+          if (clientClosed) break;
+          try {
+            const upstreamRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+              method: "POST",
+              headers: {
+                "Authorization": `Bearer ${groqKey}`,
+                "Content-Type": "application/json"
+              },
+              body: JSON.stringify({
+                model: modelId,
+                messages: normalizedMessages,
+                temperature: resolvedTemp,
+                max_tokens: resolvedMaxTokens,
+                stream: true
+              }),
+              signal: upstreamAbort.signal
+            });
+
+            if (!upstreamRes.ok || !upstreamRes.body) {
+              continue;
+            }
+
+            usedModel = modelId;
+            writeChunk({ role: "assistant" }, null, usedModel);
+
+            const reader = upstreamRes.body.getReader();
+            const decoder = new TextDecoder("utf-8");
+            let sseBuf = "";
+
+            while (!clientClosed) {
+              const { value, done } = await reader.read();
+              if (done) break;
+
+              sseBuf += decoder.decode(value, { stream: true });
+              const lines = sseBuf.split(/\r?\n/);
+              sseBuf = lines.pop() || "";
+
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed.startsWith("data:")) continue;
+                const raw = trimmed.slice(5).trim();
+                if (!raw || raw === "[DONE]") continue;
+                try {
+                  const parsed = JSON.parse(raw);
+                  const contentDelta = parsed?.choices?.[0]?.delta?.content;
+                  if (typeof contentDelta === "string" && contentDelta.length > 0) {
+                    emittedAny = true;
+                    writeChunk({ content: contentDelta }, null, usedModel);
+                  }
+                } catch (_) {}
+              }
+            }
+
+            if (emittedAny) break;
+          } catch (err) {
+            if (clientClosed || err?.name === "AbortError") break;
+            console.warn(`/v1/chat/completions stream error on ${modelId}:`, sanitizeError(err?.message || ""));
+          }
+        }
+      }
+
+      // Gemini fallback when Groq unavailable/failed
+      if (!clientClosed && !emittedAny) {
+        const geminiKey = resolveApiKey("gemini", settings);
+        if (geminiKey && !isPlaceholderKey(geminiKey)) {
+          const lastUser = [...normalizedMessages].reverse().find((m) => m.role === "user");
+          const fallbackText = await generateGeminiResponse(geminiKey, {
+            message: lastUser?.content || "Hello",
+            history: normalizedMessages.slice(0, -1),
+            useGrounding: false,
+            agentMode: isVexaAgent
+          });
+          if (fallbackText) {
+            emittedAny = true;
+            usedModel = "gemini-2.5-flash";
+            writeChunk({ role: "assistant" }, null, usedModel);
+            writeChunk({ content: fallbackText }, null, usedModel);
+          }
+        }
+      }
+
+      if (!clientClosed && !res.writableEnded) {
+        writeChunk({}, "stop", usedModel);
+        res.write("data: [DONE]\n\n");
+      }
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+    return;
+  }
+
+  // Non-streaming OpenAI JSON completion
+  let replyContent = "";
+  let usedModel = primaryModel;
+  let lastError = null;
+
+  if (groqKey && !isPlaceholderKey(groqKey)) {
+    for (const modelId of candidateModels) {
+      try {
+        const upstreamRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${groqKey}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: modelId,
+            messages: normalizedMessages,
+            temperature: resolvedTemp,
+            max_tokens: resolvedMaxTokens,
+            stream: false
+          })
+        });
+
+        if (!upstreamRes.ok) {
+          lastError = `HTTP ${upstreamRes.status}`;
+          continue;
+        }
+        const data = await upstreamRes.json();
+        const text = data?.choices?.[0]?.message?.content;
+        if (text && text.trim()) {
+          replyContent = text;
+          usedModel = modelId;
+          break;
+        }
+      } catch (err) {
+        lastError = err?.message || "Groq error";
+      }
+    }
+  }
+
+  if (!replyContent) {
+    const geminiKey = resolveApiKey("gemini", settings);
+    if (geminiKey && !isPlaceholderKey(geminiKey)) {
+      try {
+        const lastUser = [...normalizedMessages].reverse().find((m) => m.role === "user");
+        replyContent = await generateGeminiResponse(geminiKey, {
+          message: lastUser?.content || "Hello",
+          history: normalizedMessages.slice(0, -1),
+          useGrounding: false,
+          agentMode: isVexaAgent
+        });
+        usedModel = "gemini-2.5-flash";
+      } catch (err) {
+        lastError = err?.message || lastError;
+      }
+    }
+  }
+
+  if (!replyContent) {
+    return res.status(502).json({
+      error: {
+        message: sanitizeError(lastError || "No configured AI provider returned a response."),
+        type: "api_error"
+      }
+    });
+  }
+
+  return res.status(200).json({
+    id: completionId,
+    object: "chat.completion",
+    created: createdTs,
+    model: requestedModel === "vexa-agent-pro" ? "vexa-agent-pro" : usedModel,
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          content: replyContent
+        },
+        finish_reason: "stop"
+      }
+    ],
+    usage: {
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      total_tokens: 0
+    }
+  });
+}
+
+app.post(
+  ["/v1/chat/completions", "/api/v1/chat/completions"],
+  asyncHandler(handleOpenAiCompatibleCompletions)
+);
 
 // -------------------------------------------------------------
 // ANNA UNIVERSITY CSE STUDY & EXAM PREP AGENT

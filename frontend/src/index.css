@@ -501,10 +501,21 @@ body.light-mode .markdown-content {
   margin-top: 0.15em;
 }
 
-.ai-response-content h1 { font-size: 1.35rem; }
-.ai-response-content h2 { font-size: 1.18rem; }
-.ai-response-content h3 { font-size: 1.04rem; }
-.ai-response-content h4 { font-size: 0.96rem; }
+.ai-response-content h1 {
+  font-size: 1.35rem;
+}
+
+.ai-response-content h2 {
+  font-size: 1.18rem;
+}
+
+.ai-response-content h3 {
+  font-size: 1.04rem;
+}
+
+.ai-response-content h4 {
+  font-size: 0.96rem;
+}
 
 body.light-mode .ai-response-content h1,
 body.light-mode .ai-response-content h2,
@@ -648,6 +659,65 @@ body.light-mode .markdown-content code {
 .copy-code-btn.copied {
   color: #10b981;
   border-color: #10b981;
+}
+
+.multi-file-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  background-color: #16161b;
+  border-bottom: 1px solid #27272a;
+}
+
+.multi-file-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+}
+
+.multi-file-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.multi-file-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #a1a1aa;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.multi-file-tab:hover {
+  color: #fafafa;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.multi-file-tab.active {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.multi-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* Responsive Markdown Tables */
@@ -1059,10 +1129,11 @@ body.light-mode .markdown-content tbody tr:hover td {
   border-color: #3f3f46;
 }
 
-.command-pill-btn.live-web-pill.active {
+.command-pill-btn.live-web-pill.active,
+.command-pill-btn.agent-pill.active {
   color: #10b981;
-  border-color: rgba(16, 185, 129, 0.35);
-  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.12);
 }
 
 .command-pill-btn.attach-pill.has-file {
@@ -1592,7 +1663,8 @@ body.light-mode .markdown-content tbody tr:hover td {
   gap: 12px;
 }
 
-.pinned-group, .recent-group {
+.pinned-group,
+.recent-group {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -1632,7 +1704,8 @@ body.light-mode .markdown-content tbody tr:hover td {
   transition: all 0.15s ease;
 }
 
-.conv-item:hover, .conv-item.active {
+.conv-item:hover,
+.conv-item.active {
   background-color: #131316;
   color: #fafafa;
 }
@@ -1686,7 +1759,7 @@ body.light-mode .markdown-content tbody tr:hover td {
   gap: 3px;
 }
 
-.conv-item:hover .conv-actions, 
+.conv-item:hover .conv-actions,
 .conv-item.active .conv-actions,
 .conv-item:focus-within .conv-actions {
   display: flex;
@@ -1851,12 +1924,10 @@ body.light-mode .markdown-content tbody tr:hover td {
   align-items: center;
   justify-content: center;
   background-color: #09090b;
-  background-image: radial-gradient(
-    ellipse 60% 40% at 50% 0%,
-    rgba(16, 185, 129, 0.09) 0%,
-    rgba(6, 182, 212, 0.03) 45%,
-    transparent 80%
-  );
+  background-image: radial-gradient(ellipse 60% 40% at 50% 0%,
+      rgba(16, 185, 129, 0.09) 0%,
+      rgba(6, 182, 212, 0.03) 45%,
+      transparent 80%);
   padding: 20px;
   box-sizing: border-box;
   color: #fafafa;
@@ -2346,9 +2417,17 @@ body.light-mode .markdown-content tbody tr:hover td {
   flex-shrink: 0;
 }
 
-.quick-menu-icon.emerald { color: #10b981; }
-.quick-menu-icon.cyan { color: #06b6d4; }
-.quick-menu-icon.amber { color: #f59e0b; }
+.quick-menu-icon.emerald {
+  color: #10b981;
+}
+
+.quick-menu-icon.cyan {
+  color: #06b6d4;
+}
+
+.quick-menu-icon.amber {
+  color: #f59e0b;
+}
 
 .quick-menu-divider {
   height: 1px;
@@ -3236,12 +3315,10 @@ body.light-mode .markdown-content tbody tr:hover td {
   height: 100vh;
   height: 100dvh;
   background-color: #09090b;
-  background-image: radial-gradient(
-    circle at 50% 45%,
-    rgba(16, 185, 129, 0.08) 0%,
-    rgba(6, 182, 212, 0.03) 38%,
-    transparent 70%
-  );
+  background-image: radial-gradient(circle at 50% 45%,
+      rgba(16, 185, 129, 0.08) 0%,
+      rgba(6, 182, 212, 0.03) 38%,
+      transparent 70%);
   z-index: 300;
   display: flex;
   flex-direction: column;
@@ -3402,10 +3479,13 @@ body.light-mode .markdown-content tbody tr:hover td {
 }
 
 @keyframes vexaOrbBreath {
-  0%, 100% {
+
+  0%,
+  100% {
     transform: scale(0.98);
     opacity: 0.75;
   }
+
   50% {
     transform: scale(1.06);
     opacity: 1;
@@ -3417,6 +3497,7 @@ body.light-mode .markdown-content tbody tr:hover td {
     transform: scale(0.95);
     box-shadow: 0 0 28px rgba(16, 185, 129, 0.45);
   }
+
   100% {
     transform: scale(1.08);
     box-shadow: 0 0 54px rgba(16, 185, 129, 0.78);

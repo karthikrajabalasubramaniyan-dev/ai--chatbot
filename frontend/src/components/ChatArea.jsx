@@ -32,7 +32,9 @@ export default function ChatArea({
   onSelectWorkspace,
   externalPrompt,
   onClearExternalPrompt,
-  onOpenVoiceAgent
+  onOpenVoiceAgent,
+  agentMode = false,
+  onToggleAgentMode
 }) {
   const [input, setInput] = useState("");
   const [voiceStatus, setVoiceStatus] = useState("idle");
@@ -75,6 +77,8 @@ export default function ChatArea({
 
   const getModelStatusLabel = (model) => {
     switch (model) {
+      case "vexa-agent-pro":
+        return "VEXA-Agent-Pro (Coding & Actions)";
       case "groq":
         return "Groq Llama 3.3 70B";
       case "groq-oss":
@@ -92,6 +96,16 @@ export default function ChatArea({
 
   // Live Web (2001–2026) Grounding & Live Search toggle
   const [liveWebEnabled, setLiveWebEnabled] = useState(true);
+  const [localAgentMode, setLocalAgentMode] = useState(false);
+  const effectiveAgentMode =
+    typeof onToggleAgentMode === "function" ? agentMode : localAgentMode;
+  const toggleAgentMode = () => {
+    if (typeof onToggleAgentMode === "function") {
+      onToggleAgentMode();
+    } else {
+      setLocalAgentMode((prev) => !prev);
+    }
+  };
 
   // PDF & Image Attachment States
   const [selectedFile, setSelectedFile] = useState(null);
@@ -359,10 +373,10 @@ export default function ChatArea({
       if (onStudyAgent) {
         onStudyAgent(input.trim(), studyMode, attachment);
       } else {
-        onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled);
+        onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode);
       }
     } else {
-      onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled);
+      onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode);
     }
 
     setInput("");
@@ -381,7 +395,7 @@ export default function ChatArea({
     if (appMode === "study" && onStudyAgent) {
       onStudyAgent(prompt, studyMode, null);
     } else {
-      onSendMessage(prompt, null, inputModel, liveWebEnabled);
+      onSendMessage(prompt, null, inputModel, liveWebEnabled, effectiveAgentMode);
     }
   };
 
@@ -630,6 +644,9 @@ export default function ChatArea({
                     const val = e.target.value;
                     setInputModel(val);
                     onChangeModel?.(val);
+                    if (val === "vexa-agent-pro" && !effectiveAgentMode) {
+                      toggleAgentMode();
+                    }
                   }}
                   className="command-model-select"
                   title="Select AI Model"
@@ -638,11 +655,27 @@ export default function ChatArea({
                 >
                   <option value="groq">Groq 70B</option>
                   <option value="groq-oss">Groq GPT-OSS 20B</option>
+                  <option value="vexa-agent-pro">VEXA-Agent-Pro (Coding &amp; Actions)</option>
                   <option value="gemini">Gemini</option>
                   <option value="openai">OpenAI</option>
                   <option value="claude">Claude</option>
                 </select>
               </div>
+
+              {/* Autonomous Coding Agent Mode Pill */}
+              <button
+                type="button"
+                className={`command-pill-btn agent-pill ${effectiveAgentMode || inputModel === "vexa-agent-pro" ? "active" : ""}`}
+                onClick={toggleAgentMode}
+                title={
+                  effectiveAgentMode || inputModel === "vexa-agent-pro"
+                    ? "VEXA Coding Agent Mode Active (Plan -> Implementation -> Multi-file Code)"
+                    : "Enable Autonomous VEXA Coding Agent Mode"
+                }
+              >
+                <Code size={13} className="command-pill-icon" />
+                <span>Agent</span>
+              </button>
 
               {/* Live Web Toggle Pill */}
               <button
