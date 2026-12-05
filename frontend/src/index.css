@@ -1967,6 +1967,44 @@ body.light-mode .markdown-content tbody tr:hover td {
   box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
 }
 
+.vexa-password-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.vexa-password-wrap input {
+  padding-right: 2.6rem;
+}
+
+.vexa-password-toggle {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9ca3af;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.vexa-password-toggle:hover:not(:disabled) {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.vexa-password-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Keep browser-autofilled inputs dark obsidian */
 .vexa-input-group input:-webkit-autofill,
 .vexa-input-group input:-webkit-autofill:hover,
