@@ -778,7 +778,7 @@ export default function ChatArea({
           <p className="input-disclaimer">
             {appMode === "study"
               ? "Anna University CSE Exam Specialist • Covers 2-Marks, 16-Marks with diagrams, Revision Cheat Sheets & Tanglish explanations."
-              : "VEXA Obsidian & Emerald Bento • 2001–2026 Grounded Intelligence"
+              : "VEXA can make mistakes. Verify important code & info."
             }
           </p>
         )}

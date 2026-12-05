@@ -200,7 +200,7 @@ function MultiFileCodeTabs({ files }) {
   };
 
   return (
-    <div className="code-block-wrapper multi-file-code-card">
+    <div className="code-block-wrapper multi-file-code-card multi-file-card">
       <div className="multi-file-header">
         <div className="multi-file-tabs" role="tablist">
           {files.map((file, idx) => (
