@@ -422,6 +422,19 @@ function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, prefe
     sections.push(`ACTIVE VEXA GEM PERSONA INSTRUCTIONS:\n${gemSystemPrompt.trim()}`);
   }
 
+  sections.push(`SMART DEVICE & WEB ACTIONS:
+- If the user explicitly asks to open a website or app, search Google/Maps, or play/search something on YouTube or Spotify (e.g., "open YouTube and play Tamil songs", "open Spotify", "open Google Maps", "search Google for ..."), respond briefly and naturally (e.g., "Sure, opening Tamil songs on YouTube!") and append [[ACTION:OPEN_URL|<valid_https_url>]] at the very end of your response.
+- Examples of valid action URLs:
+  * YouTube play/search: https://www.youtube.com/results?search_query=<url_encoded_query>
+  * WhatsApp: https://web.whatsapp.com
+  * Spotify: https://open.spotify.com
+  * Instagram: https://www.instagram.com
+  * GitHub: https://github.com
+  * Gmail: https://mail.google.com
+  * Google Maps: https://www.google.com/maps/search/?api=1&query=<url_encoded_place>
+  * Google Search: https://www.google.com/search?q=<url_encoded_query>
+- Only include [[ACTION:OPEN_URL|...]] when the user clearly asks to open, launch, play, or search externally.`);
+
   if (isVoiceTurn) {
     sections.push(`LIVE VOICE TURN MODE (REAL-TIME CONVERSATIONAL COMPANION):
 - You are speaking directly in a continuous, low-latency voice conversation—just like ChatGPT Voice.
@@ -2261,6 +2274,7 @@ app.delete(["/api/history", "/api/v1/history"], (req, res) => {
 function prepareTextForNaturalSpeech(text) {
   if (!text || typeof text !== "string") return "";
   return text
+    .replace(/\[\[ACTION:[^\]]*\]\]/gi, " ")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -2912,6 +2926,39 @@ app.post(["/api/validate-email", "/api/v1/validate-email", "/api/verify-email-do
       error: msg
     });
   }
+});
+
+// Optional YouTube Data API lookup when YOUTUBE_API_KEY is configured in .env
+app.get("/api/youtube-search", async (req, res) => {
+  const q = typeof req.query?.q === "string" ? req.query.q.trim() : "";
+  if (!q) {
+    return res.status(400).json({ error: "Query parameter q is required" });
+  }
+  const fallbackUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+  const ytKey = (process.env.YOUTUBE_API_KEY || "").trim();
+  if (!ytKey || isPlaceholderKey(ytKey)) {
+    return res.status(200).json({ url: fallbackUrl, source: "search-fallback" });
+  }
+  try {
+    const apiRes = await fetch(
+      `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1&q=${encodeURIComponent(q)}&key=${encodeURIComponent(ytKey)}`
+    );
+    if (!apiRes.ok) {
+      return res.status(200).json({ url: fallbackUrl, source: "search-fallback" });
+    }
+    const ytData = await apiRes.json();
+    const videoId = ytData?.items?.[0]?.id?.videoId;
+    if (videoId) {
+      return res.status(200).json({
+        videoId,
+        url: `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+        source: "youtube-api"
+      });
+    }
+  } catch (err) {
+    console.warn("Optional YouTube API lookup failed:", sanitizeError(err?.message || ""));
+  }
+  return res.status(200).json({ url: fallbackUrl, source: "search-fallback" });
 });
 
 // Explicit JSON 404 handler for any unmatched /api/* route so it never falls through to HTML/empty body

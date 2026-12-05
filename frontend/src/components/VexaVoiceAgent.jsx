@@ -8,6 +8,11 @@ import {
   unlockAudioPlayback
 } from "../utils/audioService";
 import { fetchApi, parseChatApiResponse } from "../utils/apiConfig";
+import {
+  detectAndExecuteAction,
+  extractActionFromText,
+  stripActionMarkers
+} from "../utils/actionExecutor";
 
 const SILENCE_DURATION_MS = 650;
 const SPEECH_RMS_THRESHOLD = 0.015;
@@ -467,6 +472,9 @@ export default function VexaVoiceAgent({
       setAiCaption("");
       updateState("thinking");
 
+      // Execute explicit device/web action intent immediately on user voice command (zero-delay, fires once per turn)
+      let actionExecutedForTurn = detectAndExecuteAction(spokenInput, "").executed;
+
       const {
         userId: currentUserId,
         selectedModel: activeModel,
@@ -599,17 +607,39 @@ export default function VexaVoiceAgent({
           if (!pendingSentenceBuf) return;
           if (!finalFlush) {
             while (pendingSentenceBuf) {
+              // Hold back any incomplete [[ACTION:...]] marker before splitting sentences
+              const markerStart = pendingSentenceBuf.search(/\[\[ACTION:/i);
+              if (markerStart >= 0 && pendingSentenceBuf.indexOf("]]", markerStart) === -1) {
+                const safePrefix = stripActionMarkers(pendingSentenceBuf.slice(0, markerStart)).trim();
+                if (safePrefix) {
+                  const prefixMatch = safePrefix.match(/^([\s\S]*?[.!?।])(?:\s+([\s\S]*))$/);
+                  if (prefixMatch?.[1]) {
+                    const candidate = prefixMatch[1].trim();
+                    if (candidate.length >= 8) {
+                      ensureSpeechSessionStarted();
+                      const sentLang = /[\u0B80-\u0BFF]/.test(candidate) ? "ta-IN" : defaultTtsLang;
+                      speechSession?.enqueueSentence(candidate, sentLang);
+                      const remainderPrefix = prefixMatch[2] || "";
+                      pendingSentenceBuf = `${remainderPrefix} ${pendingSentenceBuf.slice(markerStart)}`.trim();
+                      continue;
+                    }
+                  }
+                }
+                break;
+              }
+
               const sentenceMatch = pendingSentenceBuf.match(
                 /^([\s\S]*?[.!?।])(?:\s+([\s\S]*))$/
               );
               if (!sentenceMatch) break;
-              const candidate = (sentenceMatch[1] || "").trim();
+              const rawCandidate = (sentenceMatch[1] || "").trim();
               const rest = sentenceMatch[2] || "";
               // Keep very tiny initials together unless sentence is meaningful
-              if (candidate.length < 8 && rest.length > 0) {
+              if (rawCandidate.length < 8 && rest.length > 0) {
                 break;
               }
               pendingSentenceBuf = rest;
+              const candidate = stripActionMarkers(rawCandidate, { stripPartialTail: true });
               if (candidate) {
                 ensureSpeechSessionStarted();
                 const sentLang = /[\u0B80-\u0BFF]/.test(candidate) ? "ta-IN" : defaultTtsLang;
@@ -617,7 +647,7 @@ export default function VexaVoiceAgent({
               }
             }
           } else {
-            const tail = pendingSentenceBuf.trim();
+            const tail = stripActionMarkers(pendingSentenceBuf, { stripPartialTail: true });
             pendingSentenceBuf = "";
             if (tail) {
               ensureSpeechSessionStarted();
@@ -649,7 +679,10 @@ export default function VexaVoiceAgent({
               if (typeof evt.token === "string" && evt.token.length > 0) {
                 fullReply += evt.token;
                 pendingSentenceBuf += evt.token;
-                setAiCaption(fullReply);
+                setAiCaption(stripActionMarkers(fullReply, { stripPartialTail: true }));
+                if (!actionExecutedForTurn && extractActionFromText(fullReply)) {
+                  actionExecutedForTurn = detectAndExecuteAction("", fullReply).executed;
+                }
                 flushCompletedSentences(false);
               }
               if (evt.done) {
@@ -668,7 +701,11 @@ export default function VexaVoiceAgent({
         }
         if (!isActiveRef.current) return;
 
-        const finalReply = fullReply.trim();
+        if (!actionExecutedForTurn && fullReply) {
+          actionExecutedForTurn = detectAndExecuteAction("", fullReply).executed;
+        }
+
+        const finalReply = stripActionMarkers(fullReply) || fullReply.trim();
         if (!finalReply) {
           throw new Error("Voice stream finished without reply text.");
         }
@@ -741,8 +778,17 @@ export default function VexaVoiceAgent({
           chatRes,
           "Could not reach VEXA response service."
         );
-        setAiCaption(replyText);
-        commitVoiceTurnToChat(replyText, {
+
+        const fallbackAction = !actionExecutedForTurn
+          ? detectAndExecuteAction("", replyText)
+          : { cleanReply: stripActionMarkers(replyText), executed: false };
+        if (fallbackAction.executed) {
+          actionExecutedForTurn = true;
+        }
+        const cleanReplyText = fallbackAction.cleanReply || stripActionMarkers(replyText) || replyText;
+
+        setAiCaption(cleanReplyText);
+        commitVoiceTurnToChat(cleanReplyText, {
           model: chatData?.model || activeModel,
           liveWeb: Boolean(chatData?.liveWeb),
           source: chatData?.source || "voice-agent"
@@ -750,13 +796,13 @@ export default function VexaVoiceAgent({
 
         if (!isActiveRef.current) return;
 
-        const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
+        const hasTamil = /[\u0B80-\u0BFF]/.test(cleanReplyText);
         const ttsLang =
           hasTamil || activeLang === "tamil"
             ? "ta-IN"
             : voiceSettingsRef.current?.voice || "ta-IN";
 
-        await speakTextTurn(replyText, ttsLang);
+        await speakTextTurn(cleanReplyText, ttsLang);
       } catch (err) {
         if (!isActiveRef.current) return;
         console.warn("Voice turn transient issue, auto-retrying:", err?.message);

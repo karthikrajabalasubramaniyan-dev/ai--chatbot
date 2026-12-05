@@ -5,6 +5,7 @@ import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsM
 import VexaVoiceAgent from "./components/VexaVoiceAgent";
 import { playNeuralTTS, stopAudio, setPreferredVoiceLang, setPreferredSpeechRate } from "./utils/audioService";
 import { API_BASE, fetchApi, parseChatApiResponse } from "./utils/apiConfig";
+import { detectAndExecuteAction, stripActionMarkers } from "./utils/actionExecutor";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -636,6 +637,13 @@ export default function App() {
     }
 
     setIsLoading(true);
+    let actionExecutedForTurn = false;
+    if (cleanText) {
+      const immediateAction = detectAndExecuteAction(cleanText, "");
+      if (immediateAction.executed) {
+        actionExecutedForTurn = true;
+      }
+    }
 
     try {
       const activeConv = updatedConversations.find((c) => c.id === targetConvId);
@@ -709,10 +717,18 @@ export default function App() {
         "Received empty response from backend server."
       );
 
+      const postReplyAction = !actionExecutedForTurn
+        ? detectAndExecuteAction("", replyText)
+        : { cleanReply: stripActionMarkers(replyText), executed: false };
+      if (postReplyAction.executed) {
+        actionExecutedForTurn = true;
+      }
+      const finalReplyText = postReplyAction.cleanReply || stripActionMarkers(replyText) || replyText;
+
       const aiMessage = {
         id: (Date.now() + 1).toString(),
         role: "assistant",
-        content: replyText,
+        content: finalReplyText,
         timestamp: new Date().toISOString(),
         liveWeb: data.liveWeb || false,
         source: data.source || null,
@@ -732,9 +748,9 @@ export default function App() {
       });
 
       if (voiceSettings.autoRead) {
-        const hasTamil = /[\u0B80-\u0BFF]/.test(replyText);
+        const hasTamil = /[\u0B80-\u0BFF]/.test(finalReplyText);
         const ttsLang = hasTamil ? "ta-IN" : voiceSettings.voice || "en-IN";
-        playNeuralTTS(replyText, ttsLang, aiMessage.id);
+        playNeuralTTS(finalReplyText, ttsLang, aiMessage.id);
       }
     } catch (error) {
       console.error("AI chat error:", error);

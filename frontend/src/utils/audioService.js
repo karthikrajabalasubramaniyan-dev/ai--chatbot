@@ -230,6 +230,7 @@ export async function retryBlockedAudio() {
 export function prepareTextForNaturalSpeech(text) {
   if (!text || typeof text !== "string") return "";
   return text
+    .replace(/\[\[ACTION:[^\]]*\]\]/gi, " ")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
