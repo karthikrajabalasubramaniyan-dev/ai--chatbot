@@ -152,6 +152,8 @@ function resolveApiKey(model, settings = null) {
     return currentSettings.apiKeys.gemini || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
   } else if (m === "groq") {
     return currentSettings.apiKeys.groq || process.env.GROQ_API_KEY || "";
+  } else if (m === "openrouter") {
+    return currentSettings.apiKeys?.openrouter || process.env.OPENROUTER_API_KEY || "";
   } else if (m === "openai") {
     return currentSettings.apiKeys.openai || process.env.OPENAI_API_KEY || "";
   } else if (m === "claude" || m === "anthropic") {
@@ -168,6 +170,7 @@ function isPlaceholderKey(key) {
     trimmed === "your_gemini_api_key_here" ||
     trimmed === "your_google_api_key_here" ||
     trimmed === "your_groq_api_key_here" ||
+    trimmed === "your_openrouter_api_key_here" ||
     trimmed === "your_openai_api_key_here" ||
     trimmed === "your_claude_api_key_here" ||
     trimmed === "your_anthropic_api_key_here"
@@ -190,12 +193,14 @@ app.get(["/api/health", "/api/v1/health"], (req, res) => {
   const settings = readSettings();
   const geminiKey = resolveApiKey("gemini", settings);
   const groqKey = resolveApiKey("groq", settings);
+  const openRouterKey = resolveApiKey("openrouter", settings);
   const openaiKey = resolveApiKey("openai", settings);
   const claudeKey = resolveApiKey("claude", settings);
 
   const isLive = Boolean(
     !isPlaceholderKey(geminiKey) ||
     !isPlaceholderKey(groqKey) ||
+    !isPlaceholderKey(openRouterKey) ||
     !isPlaceholderKey(openaiKey) ||
     !isPlaceholderKey(claudeKey)
   );
@@ -562,6 +567,193 @@ async function fetchLiveSearchContext(query) {
 // AI PROVIDER GENERATION FUNCTIONS
 // -------------------------------------------------------------
 
+const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_LLAMA_70B_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
+
+function isLlama70bModelRequest(modelName) {
+  const m = String(modelName || "").trim().toLowerCase();
+  return m === "llama-3.3-70b-versatile" || m === "groq" || m === "groq-70b";
+}
+
+function getOpenRouterHeaders(apiKey) {
+  return {
+    "Authorization": `Bearer ${apiKey}`,
+    "Content-Type": "application/json",
+    "HTTP-Referer": process.env.FRONTEND_URL || "https://vexa-ai.onrender.com",
+    "X-Title": "VEXA AI"
+  };
+}
+
+/**
+ * Calls OpenRouter non-streaming chat completions endpoint and returns assistant content.
+ */
+async function callOpenRouterCompletion({
+  apiKey,
+  model = OPENROUTER_LLAMA_70B_MODEL,
+  messages,
+  temperature = 0.7,
+  maxTokens = 1024,
+  signal
+}) {
+  const response = await fetch(OPENROUTER_API_URL, {
+    method: "POST",
+    headers: getOpenRouterHeaders(apiKey),
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature,
+      max_tokens: maxTokens,
+      stream: false
+    }),
+    signal
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(`OpenRouter HTTP ${response.status}: ${errorText}`);
+  }
+
+  const data = await response.json();
+  if (data?.error?.message) {
+    throw new Error(`OpenRouter error: ${data.error.message}`);
+  }
+
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content || !String(content).trim()) {
+    throw new Error("OpenRouter returned an empty response");
+  }
+
+  return {
+    content: String(content),
+    model: data?.model || model
+  };
+}
+
+/**
+ * Streams SSE tokens from OpenRouter chat completions and invokes onToken for each delta.
+ */
+async function streamOpenRouterCompletion({
+  apiKey,
+  model = OPENROUTER_LLAMA_70B_MODEL,
+  messages,
+  temperature = 0.65,
+  maxTokens = 1024,
+  signal,
+  onToken,
+  isCancelled
+}) {
+  const upstreamRes = await fetch(OPENROUTER_API_URL, {
+    method: "POST",
+    headers: getOpenRouterHeaders(apiKey),
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature,
+      max_tokens: maxTokens,
+      stream: true
+    }),
+    signal
+  });
+
+  if (!upstreamRes.ok || !upstreamRes.body) {
+    const errBody = await upstreamRes.text().catch(() => "");
+    throw new Error(`OpenRouter HTTP ${upstreamRes.status}: ${errBody}`);
+  }
+
+  const reader = upstreamRes.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let sseBuffer = "";
+  let fullText = "";
+
+  while (!(typeof isCancelled === "function" && isCancelled())) {
+    const { value, done } = await reader.read();
+    if (done) break;
+
+    sseBuffer += decoder.decode(value, { stream: true });
+    const lines = sseBuffer.split(/\r?\n/);
+    sseBuffer = lines.pop() || "";
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const dataStr = trimmed.slice(5).trim();
+      if (!dataStr || dataStr === "[DONE]") continue;
+
+      let parsed;
+      try {
+        parsed = JSON.parse(dataStr);
+      } catch (_) {
+        continue;
+      }
+
+      if (parsed?.error?.message) {
+        if (!fullText.trim()) {
+          throw new Error(`OpenRouter stream error: ${parsed.error.message}`);
+        }
+        break;
+      }
+
+      const token = parsed?.choices?.[0]?.delta?.content;
+      if (typeof token === "string" && token.length > 0) {
+        fullText += token;
+        onToken?.(token);
+      }
+    }
+  }
+
+  if (!fullText.trim()) {
+    throw new Error("OpenRouter stream yielded no content");
+  }
+
+  return { fullText, model };
+}
+
+/**
+ * Formats chat context and calls OpenRouter Llama 3.3 70B Instruct Free.
+ */
+async function generateOpenRouterResponse(apiKey, { message, history, liveSearch = true, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false, agentMode = false }) {
+  let searchContext = "";
+  if (liveSearch) {
+    try { searchContext = await fetchLiveSearchContext(message); } catch (_) { }
+  }
+
+  const messages = [
+    {
+      role: "system",
+      content: buildKnowledgeSystemPrompt(
+        "VEXA, an advanced AI intelligence assistant powered by Llama 3.3 70B and created by Karthik Raja",
+        { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn, agentMode }
+      )
+    }
+  ];
+
+  if (history && Array.isArray(history)) {
+    history.forEach(item => {
+      if (item && item.content) {
+        messages.push({
+          role: item.role === "assistant" ? "assistant" : "user",
+          content: item.content
+        });
+      }
+    });
+  }
+
+  messages.push({
+    role: "user",
+    content: searchContext ? `${message}${searchContext}` : message
+  });
+
+  const result = await callOpenRouterCompletion({
+    apiKey,
+    model: OPENROUTER_LLAMA_70B_MODEL,
+    messages,
+    temperature: agentMode ? 0.35 : 0.65,
+    maxTokens: isVoiceTurn ? 420 : (agentMode ? 2048 : 1024)
+  });
+
+  return result.content;
+}
+
 async function generateGroqResponse(apiKey, { message, history, liveSearch = true, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false, agentMode = false }) {
   const Groq = require("groq-sdk");
   const groq = new Groq({ apiKey });
@@ -609,7 +801,7 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
 
   const candidateModels = hasImage
     ? ["meta-llama/llama-4-scout-17b-16e-instruct", "llama-3.2-11b-vision-preview", "llama-3.2-90b-vision-preview"]
-    : ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "groq/compound", "groq/compound-mini"];
+    : ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "groq/compound", "groq/compound-mini"];
   let completion = null;
   let lastError = null;
 
@@ -915,13 +1107,24 @@ async function generateClaudeResponse(apiKey, { message, history, attachment, cu
 async function executeAiGeneration(modelName, apiKey, payload) {
   const m = (modelName || "").toLowerCase();
   const hasImage = payload.attachment && payload.attachment.data && payload.attachment.mimeType?.startsWith("image/");
-  if (m === "groq") {
+  if (m === "openrouter-llama-70b") {
+    return await generateOpenRouterResponse(apiKey, payload);
+  } else if (m === "llama-3.3-70b-versatile" || m === "groq" || m === "groq-70b") {
+    const settings = readSettings(payload.userId || "");
+    const openRouterKey = resolveApiKey("openrouter", settings).trim();
+    if (!hasImage && !isPlaceholderKey(openRouterKey)) {
+      try {
+        return await generateOpenRouterResponse(openRouterKey, payload);
+      } catch (orErr) {
+        console.warn("OpenRouter Llama 3.3 70B attempt failed, falling back to Groq openai/gpt-oss-120b:", sanitizeError(orErr.message));
+      }
+    }
+    const groqKey = (apiKey && !isPlaceholderKey(apiKey) ? apiKey : resolveApiKey("groq", settings)).trim();
     if (hasImage) {
       try {
-        return await generateGroqResponse(apiKey, payload);
+        return await generateGroqResponse(groqKey, payload);
       } catch (groqErr) {
         console.warn("Groq vision attempt failed, delegating to Gemini vision:", sanitizeError(groqErr.message));
-        const settings = readSettings(payload.userId || "");
         const geminiKey = resolveApiKey("gemini", settings);
         if (!isPlaceholderKey(geminiKey)) {
           return await generateGeminiResponse(geminiKey, payload);
@@ -929,7 +1132,7 @@ async function executeAiGeneration(modelName, apiKey, payload) {
         throw groqErr;
       }
     }
-    return await generateGroqResponse(apiKey, payload);
+    return await generateGroqResponse(groqKey, payload);
   } else if (m === "gemini") {
     return await generateGeminiResponse(apiKey, payload);
   } else if (m === "openai") {
@@ -1019,11 +1222,22 @@ async function handleChatRequest(req, res) {
 
   // Determine priority order of models to attempt (requested model first, then any other configured live models)
   const modelsToAttempt = [];
-  if (!isPlaceholder) {
+  if (isLlama70bModelRequest(activeModel)) {
+    const openRouterKey = resolveApiKey("openrouter", settings).trim();
+    const groqKey = resolveApiKey("groq", settings).trim();
+    if (!isPlaceholderKey(openRouterKey)) {
+      modelsToAttempt.push({ model: "openrouter-llama-70b", key: openRouterKey });
+    }
+    if (!isPlaceholderKey(groqKey)) {
+      modelsToAttempt.push({ model: "groq", key: groqKey });
+    }
+  } else if (!isPlaceholder) {
     modelsToAttempt.push({ model: activeModel, key: apiKey });
   }
 
-  const otherModels = ["groq", "gemini", "openai", "claude"].filter(m => m !== activeModel);
+  const otherModels = ["groq", "gemini", "openai", "claude"].filter(
+    m => m !== activeModel && !(isLlama70bModelRequest(activeModel) && m === "groq")
+  );
   for (const altModel of otherModels) {
     const altKey = resolveApiKey(altModel, settings);
     if (!isPlaceholderKey(altKey)) {
@@ -1178,45 +1392,15 @@ async function handleGroqChatRequest(req, res) {
 
   const effectiveMessage = message || (hasImage ? "Please analyze this attached image in detail." : "");
   const userSettings = readSettings(userId);
+  const openRouterKey = resolveApiKey("openrouter", userSettings).trim();
   const groqKey = resolveApiKey("groq", userSettings).trim();
+  const geminiKeyDirect = resolveApiKey("gemini", userSettings).trim();
+  const hasOpenRouterKey = !isPlaceholderKey(openRouterKey);
+  const hasGroqKey = !isPlaceholderKey(groqKey);
+  const hasGeminiKey = !isPlaceholderKey(geminiKeyDirect);
 
-  if (!groqKey || isPlaceholderKey(groqKey)) {
-    // If Groq key not configured, check if Gemini can handle it directly
-    const geminiKey = resolveApiKey("gemini", userSettings);
-    if (!isPlaceholderKey(geminiKey)) {
-      try {
-        const geminiAttachment = hasImage
-          ? { data: imageData, mimeType: imageMimeType, fileName: attachment?.fileName || "image.jpg" }
-          : attachment;
-        const geminiReply = await generateGeminiResponse(geminiKey, {
-          message: effectiveMessage,
-          history: conversationHistory,
-          attachment: geminiAttachment,
-          useGrounding: liveWeb !== false,
-          customInstructions: effectiveCustomInstructions,
-          gemSystemPrompt: effectiveGemPrompt,
-          preferredLanguage: effectivePreferredLanguage,
-          isVoiceTurn: Boolean(isVoiceTurn)
-        });
-        if (geminiReply && String(geminiReply).trim()) {
-          const modelLabel = hasImage ? "gemini-2.5-flash (vision)" : "gemini-2.5-flash";
-          return res.status(200).json({
-            success: true,
-            reply: geminiReply,
-            response: geminiReply,
-            text: geminiReply,
-            model: modelLabel,
-            session_id: session_id || "",
-            source: hasImage ? "gemini-multimodal" : "gemini-fallback",
-            liveWeb: liveWeb !== false
-          });
-        }
-      } catch (e) {
-        console.warn("Direct Gemini fallback failed:", sanitizeError(e.message));
-      }
-    }
-
-    const demoReply = `[Groq Demo Response]:\n\nHello! I received your message: "${effectiveMessage}". To enable live Groq inference, please set a valid GROQ_API_KEY in your backend .env file.`;
+  if (!hasOpenRouterKey && !hasGroqKey && !hasGeminiKey) {
+    const demoReply = `[Groq Demo Response]:\n\nHello! I received your message: "${effectiveMessage}". To enable live inference, please set OPENROUTER_API_KEY, GROQ_API_KEY, or GEMINI_API_KEY in your backend .env file.`;
     return res.status(200).json({
       success: true,
       reply: demoReply,
@@ -1229,7 +1413,7 @@ async function handleGroqChatRequest(req, res) {
     });
   }
 
-  // Live search context helper for Groq (Tavily with Wikipedia fallback)
+  // Live search context helper for Groq/OpenRouter (Tavily with Wikipedia fallback)
   let liveCtx = "";
   if (liveWeb !== false && !hasImage) {
     try {
@@ -1277,29 +1461,51 @@ async function handleGroqChatRequest(req, res) {
     content: userContent
   });
 
-  // Candidate models: Groq vision models if image is attached, else standard/agent Groq cascade
-  let primaryModel = "llama-3.3-70b-versatile";
-  if (requestedModel) {
-    if (requestedModel === "vexa-agent-pro") {
-      primaryModel = "llama-3.3-70b-versatile";
-    } else if (requestedModel === "groq-oss" || requestedModel === "openai/gpt-oss-20b") {
-      primaryModel = "openai/gpt-oss-20b";
-    } else if (requestedModel === "openai/gpt-oss-120b") {
-      primaryModel = "openai/gpt-oss-120b";
-    } else if (requestedModel === "groq" || requestedModel === "groq-70b" || requestedModel === "llama-3.3-70b-versatile") {
-      primaryModel = "llama-3.3-70b-versatile";
-    } else {
-      primaryModel = requestedModel;
+  const reqModelLower = String(requestedModel || "").trim().toLowerCase();
+  const isLlama70bRequested = !reqModelLower || isLlama70bModelRequest(reqModelLower);
+
+  let reply = null;
+  let successfulModel = null;
+  let lastErrorDetail = null;
+
+  // Primary route for llama-3.3-70b-versatile: OpenRouter meta-llama/llama-3.3-70b-instruct:free
+  if (!hasImage && isLlama70bRequested && hasOpenRouterKey) {
+    try {
+      const orResult = await callOpenRouterCompletion({
+        apiKey: openRouterKey,
+        model: OPENROUTER_LLAMA_70B_MODEL,
+        messages,
+        maxTokens: isVoiceTurn ? 420 : (isGroqAgentMode ? 2048 : 1024),
+        temperature: isGroqAgentMode ? 0.35 : 0.7
+      });
+      return res.status(200).json({
+        success: true,
+        reply: orResult.content,
+        response: orResult.content,
+        text: orResult.content,
+        model: orResult.model || OPENROUTER_LLAMA_70B_MODEL,
+        session_id: session_id || "",
+        source: "openrouter",
+        liveWeb: liveWeb !== false
+      });
+    } catch (orErr) {
+      console.warn("OpenRouter Llama 3.3 70B failed/rate-limited, falling back to Groq openai/gpt-oss-120b:", sanitizeError(orErr.message));
+      lastErrorDetail = orErr.message;
     }
   }
 
+  // Fallback / direct Groq models: avoid deprecated Groq llama-3.3-70b-versatile; prefer openai/gpt-oss-120b
+  const groqPrimary =
+    reqModelLower === "groq-oss" || reqModelLower === "openai/gpt-oss-20b"
+      ? "openai/gpt-oss-20b"
+      : isLlama70bRequested || reqModelLower === "vexa-agent-pro" || reqModelLower === "openai/gpt-oss-120b"
+        ? "openai/gpt-oss-120b"
+        : requestedModel;
+
   const defaultCascade = [
-    primaryModel,
-    ...(isGroqAgentMode ? ["openai/gpt-oss-120b"] : []),
-    ...(primaryModel === "openai/gpt-oss-20b" ? ["openai/gpt-oss-120b"] : []),
-    "llama-3.3-70b-versatile",
-    "openai/gpt-oss-20b",
+    groqPrimary,
     "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
     "llama-3.1-8b-instant",
     "qwen/qwen3.8-27b"
   ];
@@ -1312,43 +1518,41 @@ async function handleGroqChatRequest(req, res) {
     ]
     : [...new Set(defaultCascade)];
 
-  let reply = null;
-  let successfulModel = null;
-  let lastErrorDetail = null;
+  if (hasGroqKey) {
+    for (const modelId of candidateModels) {
+      try {
+        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${groqKey}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: modelId,
+            messages: messages,
+            max_tokens: isVoiceTurn ? 420 : (isGroqAgentMode ? 2048 : 1024),
+            temperature: isGroqAgentMode ? 0.35 : 0.7
+          })
+        });
 
-  for (const modelId of candidateModels) {
-    try {
-      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${groqKey}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model: modelId,
-          messages: messages,
-          max_tokens: isVoiceTurn ? 420 : (isGroqAgentMode ? 2048 : 1024),
-          temperature: isGroqAgentMode ? 0.35 : 0.7
-        })
-      });
+        if (!response.ok) {
+          const errorText = await response.text();
+          console.warn(`Groq API notice [HTTP ${response.status}] for model ${modelId}:`, sanitizeError(errorText));
+          lastErrorDetail = `HTTP ${response.status}: ${errorText}`;
+          continue;
+        }
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.warn(`Groq API notice [HTTP ${response.status}] for model ${modelId}:`, sanitizeError(errorText));
-        lastErrorDetail = `HTTP ${response.status}: ${errorText}`;
-        continue;
+        const data = await response.json();
+        const content = data?.choices?.[0]?.message?.content;
+        if (content && content.trim()) {
+          reply = content;
+          successfulModel = modelId;
+          break;
+        }
+      } catch (fetchErr) {
+        console.warn(`Groq fetch exception for model ${modelId}:`, sanitizeError(fetchErr.message));
+        lastErrorDetail = fetchErr.message;
       }
-
-      const data = await response.json();
-      const content = data?.choices?.[0]?.message?.content;
-      if (content && content.trim()) {
-        reply = content;
-        successfulModel = modelId;
-        break;
-      }
-    } catch (fetchErr) {
-      console.warn(`Groq fetch exception for model ${modelId}:`, sanitizeError(fetchErr.message));
-      lastErrorDetail = fetchErr.message;
     }
   }
 
@@ -1388,7 +1592,7 @@ async function handleGroqChatRequest(req, res) {
         isVoiceTurn: Boolean(isVoiceTurn)
       });
       if (geminiReply && String(geminiReply).trim()) {
-        const resolvedModel = hasImage ? "gemini-2.5-flash (vision)" : "llama-3.3-70b-versatile";
+        const resolvedModel = hasImage ? "gemini-2.5-flash (vision)" : "gemini-2.5-flash";
         return res.status(200).json({
           success: true,
           reply: geminiReply,
@@ -1396,7 +1600,7 @@ async function handleGroqChatRequest(req, res) {
           text: geminiReply,
           model: resolvedModel,
           session_id: session_id || "",
-          source: hasImage ? "gemini-multimodal" : "fallback",
+          source: hasImage ? "gemini-multimodal" : "gemini-fallback",
           liveWeb: liveWeb !== false
         });
       }
@@ -1550,28 +1754,57 @@ async function handleVoiceStreamRequest(req, res) {
     content: liveCtx ? `${effectiveMessage}${liveCtx}` : effectiveMessage
   });
 
-  let primaryModel = "llama-3.3-70b-versatile";
-  if (requestedModel === "groq-oss" || requestedModel === "openai/gpt-oss-20b") {
+  const voiceModelLower = String(requestedModel || "").trim().toLowerCase();
+  const isLlama70bVoice = !voiceModelLower || isLlama70bModelRequest(voiceModelLower) || voiceModelLower === "vexa-agent-pro";
+  const openRouterKey = resolveApiKey("openrouter", userSettings).trim();
+
+  let primaryModel = "openai/gpt-oss-120b";
+  if (voiceModelLower === "groq-oss" || voiceModelLower === "openai/gpt-oss-20b") {
     primaryModel = "openai/gpt-oss-20b";
-  } else if (requestedModel === "llama-3.1-8b-instant") {
+  } else if (voiceModelLower === "llama-3.1-8b-instant") {
     primaryModel = "llama-3.1-8b-instant";
   }
 
   const candidateModels = [
     ...new Set([
       primaryModel,
-      "llama-3.1-8b-instant",
+      "openai/gpt-oss-120b",
       "openai/gpt-oss-20b",
-      "llama-3.3-70b-versatile"
+      "llama-3.1-8b-instant"
     ])
   ];
 
   let fullText = "";
-  let usedModel = primaryModel;
+  let usedModel = isLlama70bVoice && !isPlaceholderKey(openRouterKey) ? OPENROUTER_LLAMA_70B_MODEL : primaryModel;
   let lastErrMsg = "";
 
   try {
-    if (groqKey && !isPlaceholderKey(groqKey)) {
+    // Tier 1: OpenRouter meta-llama/llama-3.3-70b-instruct:free when llama-3.3-70b-versatile requested
+    if (isLlama70bVoice && !isPlaceholderKey(openRouterKey)) {
+      try {
+        const orStream = await streamOpenRouterCompletion({
+          apiKey: openRouterKey,
+          model: OPENROUTER_LLAMA_70B_MODEL,
+          messages,
+          temperature: 0.65,
+          maxTokens: 220,
+          signal: upstreamAbort.signal,
+          isCancelled: () => clientClosed,
+          onToken: (token) => {
+            fullText += token;
+            sendSse({ token });
+          }
+        });
+        usedModel = orStream.model;
+      } catch (orErr) {
+        if (!clientClosed && orErr?.name !== "AbortError") {
+          lastErrMsg = orErr?.message || "OpenRouter voice stream error";
+          console.warn("Voice stream OpenRouter Llama 3.3 70B failed, falling back to Groq openai/gpt-oss-120b:", sanitizeError(lastErrMsg));
+        }
+      }
+    }
+
+    if (!clientClosed && !fullText.trim() && groqKey && !isPlaceholderKey(groqKey)) {
       const nowMs = Date.now();
       for (const modelId of candidateModels) {
         if (clientClosed) break;
@@ -1742,10 +1975,13 @@ async function handleOpenAiCompatibleCompletions(req, res) {
       (m) => m?.role === "system" && typeof m.content === "string" && m.content.length > 0
     );
 
-  // Use server GROQ_API_KEY (or valid Groq bearer token if supplied)
+  // Use server GROQ_API_KEY / OPENROUTER_API_KEY (or bearer token if supplied)
   const groqKey =
     (bearerToken.startsWith("gsk_") ? bearerToken : "") ||
     resolveApiKey("groq", settings).trim();
+  const openRouterKey =
+    (bearerToken.startsWith("sk-or-") ? bearerToken : "") ||
+    resolveApiKey("openrouter", settings).trim();
 
   const normalizedMessages = rawMessages
     .filter((m) => m && m.role && m.content !== undefined && m.content !== null)
@@ -1778,19 +2014,27 @@ async function handleOpenAiCompatibleCompletions(req, res) {
     };
   }
 
-  let primaryModel = "llama-3.3-70b-versatile";
-  if (requestedModel === "groq-oss" || requestedModel === "openai/gpt-oss-20b") {
+  const reqModelLower = String(requestedModel || "").trim().toLowerCase();
+  const isLlama70bRequested = isLlama70bModelRequest(reqModelLower);
+
+  let primaryModel = "openai/gpt-oss-120b";
+  if (reqModelLower === "groq-oss" || reqModelLower === "openai/gpt-oss-20b") {
     primaryModel = "openai/gpt-oss-20b";
-  } else if (requestedModel === "openai/gpt-oss-120b") {
+  } else if (reqModelLower === "openai/gpt-oss-120b") {
     primaryModel = "openai/gpt-oss-120b";
-  } else if (requestedModel && requestedModel !== "vexa-agent-pro" && !String(requestedModel).startsWith("gpt-4") && !String(requestedModel).startsWith("gemini")) {
+  } else if (
+    requestedModel &&
+    !isLlama70bRequested &&
+    reqModelLower !== "vexa-agent-pro" &&
+    !reqModelLower.startsWith("gpt-4") &&
+    !reqModelLower.startsWith("gemini")
+  ) {
     primaryModel = requestedModel;
   }
 
   const candidateModels = [
     ...new Set([
       primaryModel,
-      "llama-3.3-70b-versatile",
       "openai/gpt-oss-120b",
       "openai/gpt-oss-20b",
       "qwen/qwen3.8-27b",
@@ -1847,9 +2091,40 @@ async function handleOpenAiCompatibleCompletions(req, res) {
 
     try {
       let emittedAny = false;
-      let usedModel = primaryModel;
+      let usedModel = isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)
+        ? OPENROUTER_LLAMA_70B_MODEL
+        : primaryModel;
 
-      if (groqKey && !isPlaceholderKey(groqKey)) {
+      // Primary route for llama-3.3-70b-versatile: OpenRouter SSE streaming
+      if (isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)) {
+        try {
+          let roleChunkSent = false;
+          const orStream = await streamOpenRouterCompletion({
+            apiKey: openRouterKey,
+            model: OPENROUTER_LLAMA_70B_MODEL,
+            messages: normalizedMessages,
+            temperature: resolvedTemp,
+            maxTokens: resolvedMaxTokens,
+            signal: upstreamAbort.signal,
+            isCancelled: () => clientClosed,
+            onToken: (contentDelta) => {
+              if (!roleChunkSent) {
+                roleChunkSent = true;
+                writeChunk({ role: "assistant" }, null, OPENROUTER_LLAMA_70B_MODEL);
+              }
+              emittedAny = true;
+              writeChunk({ content: contentDelta }, null, OPENROUTER_LLAMA_70B_MODEL);
+            }
+          });
+          usedModel = orStream.model;
+        } catch (orErr) {
+          if (!clientClosed && orErr?.name !== "AbortError") {
+            console.warn("/v1/chat/completions OpenRouter Llama 3.3 70B stream failed, falling back to Groq openai/gpt-oss-120b:", sanitizeError(orErr?.message || ""));
+          }
+        }
+      }
+
+      if (!clientClosed && !emittedAny && groqKey && !isPlaceholderKey(groqKey)) {
         for (const modelId of candidateModels) {
           if (clientClosed) break;
           try {
@@ -1947,7 +2222,25 @@ async function handleOpenAiCompatibleCompletions(req, res) {
   let usedModel = primaryModel;
   let lastError = null;
 
-  if (groqKey && !isPlaceholderKey(groqKey)) {
+  // Primary route for llama-3.3-70b-versatile: OpenRouter non-streaming JSON
+  if (isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)) {
+    try {
+      const orResult = await callOpenRouterCompletion({
+        apiKey: openRouterKey,
+        model: OPENROUTER_LLAMA_70B_MODEL,
+        messages: normalizedMessages,
+        temperature: resolvedTemp,
+        maxTokens: resolvedMaxTokens
+      });
+      replyContent = orResult.content;
+      usedModel = orResult.model || OPENROUTER_LLAMA_70B_MODEL;
+    } catch (orErr) {
+      lastError = orErr?.message || "OpenRouter error";
+      console.warn("/v1/chat/completions OpenRouter Llama 3.3 70B failed, falling back to Groq openai/gpt-oss-120b:", sanitizeError(lastError));
+    }
+  }
+
+  if (!replyContent && groqKey && !isPlaceholderKey(groqKey)) {
     for (const modelId of candidateModels) {
       try {
         const upstreamRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
