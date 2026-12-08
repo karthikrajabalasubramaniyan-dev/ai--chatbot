@@ -34,7 +34,11 @@ export default function ChatArea({
   onClearExternalPrompt,
   onOpenVoiceAgent,
   agentMode = false,
-  onToggleAgentMode
+  onToggleAgentMode,
+  onOpenBuilderCanvas,
+  onWriteProjectFiles,
+  onDownloadProjectZip,
+  linkedFolderHandle
 }) {
   const [input, setInput] = useState("");
   const [voiceStatus, setVoiceStatus] = useState("idle");
@@ -543,7 +547,14 @@ export default function ChatArea({
         ) : (
           <div className="message-list">
             {messages.map((msg) => (
-              <MessageItem key={msg.id} message={msg} />
+              <MessageItem
+                key={msg.id}
+                message={msg}
+                onOpenBuilderCanvas={onOpenBuilderCanvas}
+                onWriteProjectFiles={onWriteProjectFiles}
+                onDownloadProjectZip={onDownloadProjectZip}
+                linkedFolderHandle={linkedFolderHandle}
+              />
             ))}
             {isLoading && <TypingIndicator />}
             <div ref={messagesEndRef} />

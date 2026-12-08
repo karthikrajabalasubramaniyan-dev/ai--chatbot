@@ -442,10 +442,10 @@ function buildPersonalizationSuffix({ customInstructions, gemSystemPrompt, prefe
 
   if (agentMode) {
     sections.push(`AUTONOMOUS VEXA CODING AGENT MODE ACTIVE:
-- You are operating in Autonomous Software Engineering Agent Mode.
+- You are operating in Autonomous Software Engineering & App Builder Agent Mode.
 - Break complex coding or system tasks into concise, clear execution steps: **Plan** -> **Implementation** -> **Verification**.
-- Format every file deliverable or multi-file change using explicit fenced code blocks tagged with the language and file path (for example: \`\`\`python:main.py or \`\`\`jsx:src/App.jsx).
-- Provide complete, runnable code in each file block without placeholder omissions ("// ...rest of file"), and finish with exact verification steps or commands.`);
+- Format every file deliverable or multi-file website/app using explicit fenced code blocks tagged with the language and file path (for example: \`\`\`html:index.html, \`\`\`css:style.css, \`\`\`js:app.js, \`\`\`jsx:src/App.jsx, \`\`\`python:main.py).
+- When building websites or web apps, output complete, clean, runnable files (\`index.html\`, \`style.css\`, \`app.js\`, etc.) linking relative assets cleanly (e.g., \`<link rel="stylesheet" href="style.css">\` and \`<script src="app.js"></script>\`) with ZERO placeholders or omitted code ("// ...rest of file") so VEXA Builder Canvas can preview and save them directly to the user's folder.`);
   }
 
   if (isVoiceTurn) {

@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Copy, Check, Volume2, VolumeX, Globe, Download, FileCode } from "lucide-react";
+import { Copy, Check, Volume2, VolumeX, Globe, Download, FileCode, MonitorPlay, FolderOpen } from "lucide-react";
 import { playNeuralTTS, stopAudio, subscribeAudioState, getPreferredVoiceLang } from "../utils/audioService";
+import { extractProjectFiles } from "../utils/projectParser";
+import { isFileSystemAccessSupported } from "../utils/localFolderSync";
 
 // Preprocess markdown to ensure table blocks have proper newline boundaries, matching columns and blank lines
 function preprocessMarkdown(content) {
@@ -277,10 +279,22 @@ function CodeBlock({ language, code }) {
   );
 }
 
-export default function MessageItem({ message }) {
+export default function MessageItem({
+  message,
+  onOpenBuilderCanvas,
+  onWriteProjectFiles,
+  onDownloadProjectZip,
+  linkedFolderHandle
+}) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
   const [isSpeakingThis, setIsSpeakingThis] = useState(false);
+
+  const parsedProject = useMemo(
+    () => (isUser ? { files: [], hasWebPreview: false } : extractProjectFiles(message.content)),
+    [isUser, message.content]
+  );
+  const fsSupported = isFileSystemAccessSupported();
 
   useEffect(() => {
     const unsubscribe = subscribeAudioState((isSpeaking, activeId) => {
@@ -410,6 +424,52 @@ export default function MessageItem({ message }) {
             )
           )}
         </div>
+
+        {/* VEXA Builder Workspace Action Strip (shown when multi-file code is generated) */}
+        {parsedProject.files.length > 0 && (onOpenBuilderCanvas || onWriteProjectFiles) && (
+          <div className="vexa-builder-action-strip">
+            <button
+              type="button"
+              className="vexa-builder-action-btn primary"
+              onClick={() => onOpenBuilderCanvas?.(parsedProject.files)}
+              title="Open side-by-side live preview and code workspace"
+            >
+              <MonitorPlay size={14} />
+              <span>Open Live Canvas</span>
+            </button>
+
+            {fsSupported ? (
+              <button
+                type="button"
+                className="vexa-builder-action-btn"
+                onClick={() => onWriteProjectFiles?.(parsedProject.files)}
+                title={
+                  linkedFolderHandle
+                    ? `Write ${parsedProject.files.length} files to "${linkedFolderHandle.name}"`
+                    : `Select folder and write ${parsedProject.files.length} files`
+                }
+              >
+                <FolderOpen size={14} />
+                <span>
+                  Write to Folder ({parsedProject.files.length}{" "}
+                  {parsedProject.files.length === 1 ? "file" : "files"})
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="vexa-builder-action-btn"
+                onClick={() => onDownloadProjectZip?.(parsedProject.files)}
+                title={`Download ${parsedProject.files.length} files as a ZIP archive`}
+              >
+                <Download size={14} />
+                <span>
+                  Download ZIP ({parsedProject.files.length})
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Minimal Action Bar Below AI Response */}
         <div className="ai-action-bar">

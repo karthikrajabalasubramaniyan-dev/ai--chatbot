@@ -1,11 +1,14 @@
 import React, { useState, useEffect, useRef } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
+import BuilderCanvas from "./components/BuilderCanvas";
 import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
 import VexaVoiceAgent from "./components/VexaVoiceAgent";
 import { playNeuralTTS, stopAudio, setPreferredVoiceLang, setPreferredSpeechRate } from "./utils/audioService";
 import { API_BASE, fetchApi, parseChatApiResponse } from "./utils/apiConfig";
 import { detectAndExecuteAction, stripActionMarkers } from "./utils/actionExecutor";
+import { extractProjectFiles } from "./utils/projectParser";
+import { pickLocalProjectFolder, writeProjectFilesToFolder, downloadProjectZip } from "./utils/localFolderSync";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -109,6 +112,13 @@ export default function App() {
   const [isVoiceAgentOpen, setIsVoiceAgentOpen] = useState(false);
   const [agentMode, setAgentMode] = useState(false);
 
+  // VEXA Builder Workspace States (Live Canvas + Direct Local Folder Sync)
+  const [builderFiles, setBuilderFiles] = useState([]);
+  const [isBuilderOpen, setIsBuilderOpen] = useState(false);
+  const [linkedFolderHandle, setLinkedFolderHandle] = useState(null);
+  const [autoSyncFolder, setAutoSyncFolder] = useState(true);
+  const [builderSyncStatus, setBuilderSyncStatus] = useState(null);
+
   const activeUidRef = useRef(null);
   const hydratedUidRef = useRef(null);
 
@@ -134,6 +144,81 @@ export default function App() {
     setSettingsTab("general");
     setIsVoiceAgentOpen(false);
     setIsLoading(false);
+    setBuilderFiles([]);
+    setIsBuilderOpen(false);
+    setLinkedFolderHandle(null);
+    setBuilderSyncStatus(null);
+  };
+
+  const handleOpenBuilderCanvas = (files) => {
+    if (!Array.isArray(files) || files.length === 0) return;
+    setBuilderFiles(files);
+    setIsBuilderOpen(true);
+    setBuilderSyncStatus(null);
+  };
+
+  const handleLinkFolder = async () => {
+    try {
+      const handle = await pickLocalProjectFolder();
+      if (!handle) return null;
+      setLinkedFolderHandle(handle);
+      setBuilderSyncStatus({
+        type: "success",
+        text: `Linked local folder "${handle.name}".`
+      });
+      return handle;
+    } catch (err) {
+      setBuilderSyncStatus({
+        type: "error",
+        text: err?.message || "Could not link local folder."
+      });
+      return null;
+    }
+  };
+
+  const handleWriteProjectFiles = async (filesToWrite = builderFiles, explicitHandle = null) => {
+    if (!Array.isArray(filesToWrite) || filesToWrite.length === 0) return;
+    let targetHandle = explicitHandle || linkedFolderHandle;
+    if (!targetHandle) {
+      targetHandle = await handleLinkFolder();
+      if (!targetHandle) return;
+    }
+
+    setBuilderFiles(filesToWrite);
+    setIsBuilderOpen(true);
+    setBuilderSyncStatus({
+      type: "syncing",
+      text: `Writing ${filesToWrite.length} file(s) to "${targetHandle.name}"...`
+    });
+
+    try {
+      const result = await writeProjectFilesToFolder(targetHandle, filesToWrite);
+      if (result.errors.length > 0) {
+        setBuilderSyncStatus({
+          type: "error",
+          text: `Synced ${result.writtenCount} file(s); ${result.errors.length} failed (${result.errors[0].filePath}: ${result.errors[0].error}).`
+        });
+      } else {
+        setBuilderSyncStatus({
+          type: "success",
+          text: `Synced ${result.writtenCount} file(s) to "${targetHandle.name}".`
+        });
+      }
+    } catch (err) {
+      setBuilderSyncStatus({
+        type: "error",
+        text: err?.message || "Failed to write files to folder."
+      });
+    }
+  };
+
+  const handleDownloadProjectZip = (filesToZip = builderFiles) => {
+    if (!Array.isArray(filesToZip) || filesToZip.length === 0) return;
+    downloadProjectZip(filesToZip, "vexa-project.zip");
+    setBuilderSyncStatus({
+      type: "success",
+      text: `Downloaded ${filesToZip.length} file(s) as vexa-project.zip.`
+    });
   };
 
   const handleLogout = async () => {
@@ -756,6 +841,17 @@ export default function App() {
         return prev.map((c) => (c.id === targetConvId ? updated : c));
       });
 
+      if (effectiveAgentMode || effectiveModel === "vexa-agent-pro") {
+        const parsedProject = extractProjectFiles(finalReplyText);
+        if (parsedProject.files.length > 0 && (parsedProject.hasWebPreview || parsedProject.files.length >= 2)) {
+          setBuilderFiles(parsedProject.files);
+          setIsBuilderOpen(true);
+          if (linkedFolderHandle && autoSyncFolder) {
+            handleWriteProjectFiles(parsedProject.files, linkedFolderHandle);
+          }
+        }
+      }
+
       if (voiceSettings.autoRead) {
         const hasTamil = /[\u0B80-\u0BFF]/.test(finalReplyText);
         const ttsLang = hasTamil ? "ta-IN" : voiceSettings.voice || "en-IN";
@@ -906,6 +1002,17 @@ export default function App() {
         saveConversationToBackend(updated, requestUid);
         return prev.map((c) => (c.id === targetConvId ? updated : c));
       });
+
+      if (effectiveAgentMode || effectiveModel === "vexa-agent-pro") {
+        const parsedProject = extractProjectFiles(finalReplyText);
+        if (parsedProject.files.length > 0 && (parsedProject.hasWebPreview || parsedProject.files.length >= 2)) {
+          setBuilderFiles(parsedProject.files);
+          setIsBuilderOpen(true);
+          if (linkedFolderHandle && autoSyncFolder) {
+            handleWriteProjectFiles(parsedProject.files, linkedFolderHandle);
+          }
+        }
+      }
 
       if (voiceSettings.autoRead) {
         const hasTamil = /[\u0B80-\u0BFF]/.test(generatedNotes);
@@ -1200,6 +1307,24 @@ export default function App() {
         externalPrompt={externalPrompt}
         onClearExternalPrompt={() => setExternalPrompt(null)}
         onOpenVoiceAgent={() => setIsVoiceAgentOpen(true)}
+        onOpenBuilderCanvas={handleOpenBuilderCanvas}
+        onWriteProjectFiles={handleWriteProjectFiles}
+        onDownloadProjectZip={handleDownloadProjectZip}
+        linkedFolderHandle={linkedFolderHandle}
+      />
+
+      {/* Side-by-Side VEXA Builder Live Preview & Local Folder Sync Canvas */}
+      <BuilderCanvas
+        isOpen={isBuilderOpen}
+        files={builderFiles}
+        linkedFolderHandle={linkedFolderHandle}
+        syncStatus={builderSyncStatus}
+        autoSync={autoSyncFolder}
+        onToggleAutoSync={() => setAutoSyncFolder((prev) => !prev)}
+        onLinkFolder={handleLinkFolder}
+        onSyncFiles={handleWriteProjectFiles}
+        onDownloadZip={handleDownloadProjectZip}
+        onClose={() => setIsBuilderOpen(false)}
       />
 
       {/* Full-Screen Hands-Free Live Voice Agent Overlay */}
