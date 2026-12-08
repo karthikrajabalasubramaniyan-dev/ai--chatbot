@@ -3212,39 +3212,58 @@ body.light-mode .markdown-content tbody tr:hover td {
 
   .command-action-bar {
     flex-wrap: nowrap;
-    gap: 4px;
+    align-items: center;
+    gap: 0;
     padding-top: 6px;
   }
 
   .command-actions-left {
-    flex: 1 1 auto;
+    flex: 1;
     min-width: 0;
     flex-wrap: nowrap;
-    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 6px;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .command-actions-left::-webkit-scrollbar {
+    display: none;
   }
 
   .command-actions-right {
     flex-shrink: 0;
     flex-wrap: nowrap;
-    gap: 4px;
+    gap: 6px;
+    margin-left: 6px;
   }
 
   .command-pill-model {
-    padding: 4px 6px;
-    max-width: 102px;
+    padding: 4px 8px;
+    max-width: 132px;
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .command-model-select {
     font-size: 0.72rem;
-    max-width: 74px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .command-pill-btn {
-    padding: 4px 7px;
+    padding: 4px 8px;
     font-size: 0.72rem;
     white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .command-icon-btn,
@@ -3256,20 +3275,6 @@ body.light-mode .markdown-content tbody tr:hover td {
 
   .input-disclaimer:not(.voice-error-text) {
     display: none;
-  }
-}
-
-@media (max-width: 420px) {
-  .attach-pill span {
-    display: none;
-  }
-
-  .command-pill-model {
-    max-width: 92px;
-  }
-
-  .command-model-select {
-    max-width: 64px;
   }
 }
 
