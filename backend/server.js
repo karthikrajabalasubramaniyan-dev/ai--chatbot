@@ -3732,9 +3732,13 @@ app.post(["/api/generate-image", "/api/v1/generate-image"], async (req, res) => 
     }
   }
 
-  return res.status(502).json({
-    success: false,
-    error: sanitizeError(lastError || "Image generation service is temporarily unavailable.")
+  return res.status(200).json({
+    success: true,
+    imageUrl: pollinationsUrl,
+    prompt: cleanPrompt,
+    width: safeWidth,
+    height: safeHeight,
+    provider: "Pollinations Direct"
   });
 });
 

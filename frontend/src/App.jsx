@@ -778,25 +778,47 @@ export default function App() {
       );
 
       try {
-        const imgRes = await fetchApi("/api/generate-image", {
-          method: "POST",
-          headers: getAuthHeaders(requestUid),
-          body: JSON.stringify({
-            prompt: imagePrompt,
-            width: 1024,
-            height: 1024
-          })
-        });
+        const directPollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt)}?width=1024&height=1024&nologo=true&seed=${Date.now()}`;
+        let resolvedImageUrl = directPollinationsUrl;
+        let resolvedPromptText = imagePrompt;
+        let providerLabel = "Pollinations Direct";
 
-        if (activeUidRef.current !== requestUid) return;
+        try {
+          const imgRes = await fetchApi("/api/generate-image", {
+            method: "POST",
+            headers: getAuthHeaders(requestUid),
+            body: JSON.stringify({
+              prompt: imagePrompt,
+              width: 1024,
+              height: 1024
+            })
+          });
 
-        const imgData = await imgRes.json().catch(() => ({}));
-        if (!imgRes.ok || !imgData?.imageUrl) {
-          throw new Error(imgData?.error || `Image generation failed (HTTP ${imgRes.status})`);
+          if (activeUidRef.current !== requestUid) return;
+
+          const imgData = await imgRes.json().catch(() => ({}));
+          if (imgRes.ok && imgData?.imageUrl) {
+            resolvedImageUrl = imgData.imageUrl;
+            resolvedPromptText = imgData.prompt || imagePrompt;
+            providerLabel =
+              imgData.provider === "huggingface-flux"
+                ? "FLUX.1-schnell"
+                : imgData.provider === "Pollinations Direct"
+                  ? "Pollinations Direct"
+                  : "Pollinations AI";
+          } else {
+            console.warn(
+              `Backend /api/generate-image fallback (${imgRes.status}): switching to client-side Pollinations direct URL.`
+            );
+          }
+        } catch (fetchImgErr) {
+          console.warn(
+            "Backend /api/generate-image unreachable, falling back to direct Pollinations URL:",
+            fetchImgErr?.message || fetchImgErr
+          );
         }
 
-        const providerLabel =
-          imgData.provider === "huggingface-flux" ? "FLUX.1-schnell" : "Pollinations AI";
+        if (activeUidRef.current !== requestUid) return;
 
         setConversations((prev) => {
           const target = prev.find((c) => c.id === targetConvId);
@@ -805,9 +827,9 @@ export default function App() {
             m.id === pendingAiId
               ? {
                 ...m,
-                content: `Generated image for **"${imgData.prompt || imagePrompt}"**`,
-                generatedImage: imgData.imageUrl,
-                imagePrompt: imgData.prompt || imagePrompt,
+                content: `Generated image for **"${resolvedPromptText}"**`,
+                generatedImage: resolvedImageUrl,
+                imagePrompt: resolvedPromptText,
                 imageLoading: false,
                 model: providerLabel
               }
@@ -817,27 +839,6 @@ export default function App() {
           saveConversationToBackend(updated, requestUid);
           return prev.map((c) => (c.id === targetConvId ? updated : c));
         });
-      } catch (imgErr) {
-        console.error("Image generation error:", imgErr);
-        if (activeUidRef.current === requestUid) {
-          setConversations((prev) => {
-            const target = prev.find((c) => c.id === targetConvId);
-            if (!target) return prev;
-            const updatedMessages = target.messages.map((m) =>
-              m.id === pendingAiId
-                ? {
-                  ...m,
-                  content: `⚠️ **Image Generation Error**\n\n${imgErr?.message || "Failed to generate image. Please try again."}`,
-                  generatedImage: null,
-                  imageLoading: false
-                }
-                : m
-            );
-            const updated = { ...target, userId: requestUid, messages: updatedMessages };
-            saveConversationToBackend(updated, requestUid);
-            return prev.map((c) => (c.id === targetConvId ? updated : c));
-          });
-        }
       } finally {
         setIsLoading(false);
       }
