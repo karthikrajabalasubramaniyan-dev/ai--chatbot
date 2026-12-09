@@ -39,7 +39,6 @@ function isUserVerified(currentUser) {
 
 const BACKEND_URL = `${API_BASE}/api/v1/chat`;
 const GROQ_CHAT_URL = `${API_BASE}/api/groq-chat`;
-const STUDY_AGENT_URL = `${API_BASE}/api/study-agent`;
 const HISTORY_URL = `${API_BASE}/api/v1/history`;
 const PERSONALIZATION_URL = `${API_BASE}/api/personalization`;
 
@@ -1021,167 +1020,6 @@ export default function App() {
     }
   };
 
-  // Handle Study & Exam Prep Agent Requests
-  const handleStudyAgent = async (topic, mode, attachment) => {
-    if ((!topic?.trim() && !attachment) || !verifiedUid) return;
-    const requestUid = verifiedUid;
-    incrementDailyUsage(requestUid);
-
-    const modeLabels = {
-      "2-marks": "2-Mark Q&A (Part-A)",
-      "16-marks": "16-Mark Q&A (Part-B/C)",
-      "unit-summary": "Quick Revision Cheat Sheet",
-      "tanglish-explain": "Tanglish Explanation"
-    };
-
-    const label = modeLabels[mode] || mode;
-    const cleanTopic = topic?.trim() || attachment?.fileName || "CSE Topic";
-
-    const userPrompt = attachment
-      ? `🎓 **Anna University Exam Prep [${label}]**\n📌 **Topic**: ${cleanTopic}\n📎 **Attached Notes**: ${attachment.fileName}`
-      : `🎓 **Anna University Exam Prep [${label}]**\n📌 **Topic**: ${cleanTopic}`;
-
-    const userMessage = {
-      id: Date.now().toString(),
-      role: "user",
-      content: userPrompt,
-      timestamp: new Date().toISOString()
-    };
-
-    let targetConvId = currentConversationId;
-    let updatedConversations = [...conversations];
-    let newConv = null;
-
-    if (!targetConvId || !conversations.some((c) => c.id === targetConvId)) {
-      targetConvId = Date.now().toString();
-      setCurrentConversationId(targetConvId);
-
-      newConv = {
-        id: targetConvId,
-        userId: requestUid,
-        title: `[Exam Prep] ${cleanTopic.slice(0, 24)}`,
-        messages: [userMessage],
-        createdAt: new Date().toISOString()
-      };
-
-      updatedConversations = [newConv, ...conversations];
-      setConversations(updatedConversations);
-      saveConversationToBackend(newConv, requestUid);
-    } else {
-      let updatedConv = null;
-      updatedConversations = conversations.map((c) => {
-        if (c.id === targetConvId) {
-          updatedConv = {
-            ...c,
-            userId: requestUid,
-            messages: [...c.messages, userMessage]
-          };
-          return updatedConv;
-        }
-        return c;
-      });
-      setConversations(updatedConversations);
-      if (updatedConv) {
-        saveConversationToBackend(updatedConv, requestUid);
-      }
-    }
-
-    setIsLoading(true);
-
-    try {
-      const payloadAttachment = attachment
-        ? {
-          data: attachment.data,
-          mimeType: attachment.mimeType,
-          extractedText: attachment.extractedText,
-          fileName: attachment.fileName
-        }
-        : null;
-
-      const response = await fetchApi("/api/study-agent", {
-        method: "POST",
-        headers: getAuthHeaders(requestUid),
-        body: JSON.stringify({
-          userId: requestUid,
-          topic: cleanTopic,
-          mode: mode || "16-marks",
-          attachment: payloadAttachment,
-          model: selectedModel,
-          customInstructions: memory,
-          gemSystemPrompt: activeGem?.systemPrompt || "",
-          preferredLanguage
-        })
-      });
-
-      if (activeUidRef.current !== requestUid) return;
-
-      const { data, replyText: generatedNotes } = await parseChatApiResponse(
-        response,
-        "Received empty Study Agent response from backend server."
-      );
-
-      const aiMessage = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: generatedNotes,
-        timestamp: new Date().toISOString(),
-        liveWeb: data.liveWeb || false
-      };
-
-      setConversations((prev) => {
-        const target = prev.find((c) => c.id === targetConvId);
-        if (!target) return prev;
-        const updated = {
-          ...target,
-          userId: requestUid,
-          messages: [...target.messages, aiMessage]
-        };
-        saveConversationToBackend(updated, requestUid);
-        return prev.map((c) => (c.id === targetConvId ? updated : c));
-      });
-
-      if (effectiveAgentMode || effectiveModel === "vexa-agent-pro") {
-        const parsedProject = extractProjectFiles(finalReplyText);
-        if (parsedProject.files.length > 0 && (parsedProject.hasWebPreview || parsedProject.files.length >= 2)) {
-          setBuilderFiles(parsedProject.files);
-          setIsBuilderOpen(true);
-          if (linkedFolderHandle && autoSyncFolder) {
-            handleWriteProjectFiles(parsedProject.files, linkedFolderHandle);
-          }
-        }
-      }
-
-      if (voiceSettings.autoRead) {
-        const hasTamil = /[\u0B80-\u0BFF]/.test(generatedNotes);
-        const ttsLang = hasTamil ? "ta-IN" : voiceSettings.voice || "en-IN";
-        playNeuralTTS(generatedNotes, ttsLang, aiMessage.id);
-      }
-    } catch (err) {
-      if (activeUidRef.current !== requestUid) return;
-      console.error("Study Agent error:", err);
-      const errorMessage = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: `⚠️ **Study Agent Error**\n\n${err.message || "Failed to generate exam prep notes."}`,
-        timestamp: new Date().toISOString()
-      };
-
-      setConversations((prev) => {
-        const target = prev.find((c) => c.id === targetConvId);
-        if (!target) return prev;
-        const updated = {
-          ...target,
-          userId: requestUid,
-          messages: [...target.messages, errorMessage]
-        };
-        saveConversationToBackend(updated, requestUid);
-        return prev.map((c) => (c.id === targetConvId ? updated : c));
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   // Switch conversation
   const handleSelectConversation = (id) => {
     stopAudio();
@@ -1478,7 +1316,6 @@ export default function App() {
         onChangeModel={setSelectedModel}
         agentMode={agentMode}
         onToggleAgentMode={() => setAgentMode((prev) => !prev)}
-        onStudyAgent={handleStudyAgent}
         activeWorkspace={activeWorkspace}
         onSelectWorkspace={setActiveWorkspace}
         externalPrompt={externalPrompt}

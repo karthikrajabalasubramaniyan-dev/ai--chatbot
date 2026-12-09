@@ -1217,11 +1217,6 @@ body.light-mode .markdown-content tbody tr:hover td {
   transform: scale(1.06);
 }
 
-.command-send-btn.active.study-send {
-  background: #06b6d4;
-  border-color: #06b6d4;
-}
-
 /* ==========================================================================
    VEXA OBSIDIAN & EMERALD SIDEBAR STYLING
    ========================================================================== */
@@ -4544,7 +4539,6 @@ body.light-mode .markdown-content tbody tr:hover td {
   .sidebar,
   .sidebar-backdrop,
   .chat-header,
-  .study-agent-bar,
   .chat-input-container,
   .chat-input-wrapper,
   .stop-speaking-bar,

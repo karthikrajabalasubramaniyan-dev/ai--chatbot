@@ -1,9 +1,8 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
-  Send, Menu, Sparkles, Code, MessageSquare,
+  Send, Menu, Code,
   Mic, MicOff, VolumeX, Globe, Paperclip, FileText, X, Bot,
-  GraduationCap, BookOpen, Layers, Zap, Image as ImageIcon,
-  Share2, Download, Printer, Check
+  Image as ImageIcon, Share2, Download, Printer, Check
 } from "lucide-react";
 import MessageItem from "./MessageItem";
 import TypingIndicator from "./TypingIndicator";
@@ -11,20 +10,10 @@ import { stopAudio, subscribeAudioState, unlockAudioPlayback } from "../utils/au
 import { downloadConversationMarkdown, exportConversationPdf } from "../utils/chatExport";
 import { API_BASE } from "../utils/apiConfig";
 
-const STUDY_QUICK_CHIPS = [
-  "CN: TCP vs UDP",
-  "OS: Banker's Algorithm",
-  "DBMS: BCNF Normalization",
-  "CD: LL(1) vs LR(1) Parser",
-  "DAA: Dynamic Programming",
-  "AI: A* Search Algorithm"
-];
-
 export default function ChatArea({
   userId,
   conversation,
   onSendMessage,
-  onStudyAgent,
   isLoading,
   onToggleSidebar,
   isSidebarOpen,
@@ -61,20 +50,6 @@ export default function ChatArea({
     document.addEventListener("mousedown", handleOutsideClick);
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [exportMenuOpen]);
-
-  // Mode Toggle: "chat" or "study"
-  const [appMode, setAppMode] = useState("chat");
-  // Study Modes: "2-marks" | "16-marks" | "unit-summary" | "tanglish-explain"
-  const [studyMode, setStudyMode] = useState("16-marks");
-
-  // Sync workspace switch with appMode if study is selected
-  useEffect(() => {
-    if (activeWorkspace === "study") {
-      setAppMode("study");
-    } else if (activeWorkspace === "general" || activeWorkspace === "dsa") {
-      setAppMode("chat");
-    }
-  }, [activeWorkspace]);
 
   // Handle external prompt insertion from Prompt Vault
   useEffect(() => {
@@ -403,15 +378,7 @@ export default function ChatArea({
       images: fullDataUrl ? [fullDataUrl] : []
     } : null;
 
-    if (appMode === "study" && !imageMode) {
-      if (onStudyAgent) {
-        onStudyAgent(input.trim(), studyMode, attachment);
-      } else {
-        onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode, imageMode);
-      }
-    } else {
-      onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode, imageMode);
-    }
+    onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode, imageMode);
 
     setInput("");
     handleRemoveFile();
@@ -426,26 +393,7 @@ export default function ChatArea({
 
   const handleSuggestionClick = (prompt) => {
     if (isLoading) return;
-    if (appMode === "study" && !imageMode && onStudyAgent) {
-      onStudyAgent(prompt, studyMode, null);
-    } else {
-      onSendMessage(prompt, null, inputModel, liveWebEnabled, effectiveAgentMode, imageMode);
-    }
-  };
-
-  const getStudyModeDescription = () => {
-    switch (studyMode) {
-      case "2-marks":
-        return "Anna University Part-A Specialist: Generates 10 high-yield questions with crisp, full-mark answers.";
-      case "16-marks":
-        return "Part-B / Part-C Specialist: Structured headings, diagram placeholders, algorithms, and key takeaways.";
-      case "unit-summary":
-        return "Fast-Revision Cheat Sheet: Core concept matrices, formulas, definitions, and comparison tables.";
-      case "tanglish-explain":
-        return "Friendly Mentor: Explains complex CSE topics in simple Tanglish with real-world analogies.";
-      default:
-        return "Anna University CSE Semester Exam Preparation Expert.";
-    }
+    onSendMessage(prompt, null, inputModel, liveWebEnabled, effectiveAgentMode, imageMode);
   };
 
   return (
@@ -458,14 +406,14 @@ export default function ChatArea({
           </button>
 
           <div className="header-title-container">
-            <h2 className="header-title">{conversation?.title || (appMode === "study" ? "Anna University CSE Exam Prep" : "VEXA")}</h2>
-            <span className={`header-badge ${appMode === "study" ? "study-badge" : ""}`}>
-              {isLoading ? "Thinking..." : appMode === "study" ? "🎓 Anna University CSE" : "VEXA Active"}
+            <h2 className="header-title">{conversation?.title || "VEXA"}</h2>
+            <span className="header-badge">
+              {isLoading ? "Thinking..." : "VEXA Active"}
             </span>
           </div>
         </div>
 
-        {/* Right Header Controls: Share, Export Menu & Mode Switch */}
+        {/* Right Header Controls: Share & Export Menu */}
         <div className="header-right">
           {messages.length > 0 && (
             <>
@@ -531,28 +479,6 @@ export default function ChatArea({
               </div>
             </>
           )}
-
-          {/* Mode Switch Tabs */}
-          <div className="app-mode-switch glass-panel">
-            <button
-              type="button"
-              className={`mode-switch-btn ${appMode === "chat" ? "active" : ""}`}
-              onClick={() => setAppMode("chat")}
-              title="General AI Assistant"
-            >
-              <MessageSquare size={14} />
-              <span>Chat</span>
-            </button>
-            <button
-              type="button"
-              className={`mode-switch-btn study ${appMode === "study" ? "active" : ""}`}
-              onClick={() => setAppMode("study")}
-              title="Anna University CSE Exam Prep Agent"
-            >
-              <GraduationCap size={15} />
-              <span>Study Agent</span>
-            </button>
-          </div>
         </div>
       </header>
 
@@ -560,71 +486,6 @@ export default function ChatArea({
         <div className="vexa-share-toast" role="status" aria-live="polite">
           <Check size={14} className="vexa-share-toast-icon" />
           <span>{shareToast}</span>
-        </div>
-      )}
-
-      {/* Study Agent Navigation & Quick Mode Selector Bar */}
-      {appMode === "study" && (
-        <div className="study-agent-bar glass-panel animate-fade-in">
-          <div className="study-modes-row">
-            <span className="study-bar-label">
-              <GraduationCap size={15} className="study-icon-grad" />
-              <span>Exam Mode:</span>
-            </span>
-            <button
-              type="button"
-              className={`study-mode-pill ${studyMode === "2-marks" ? "active" : ""}`}
-              onClick={() => setStudyMode("2-marks")}
-              title="Generate 10 Part-A 2-mark questions and answers"
-            >
-              <FileText size={13} />
-              <span>2-Mark Q&A</span>
-            </button>
-            <button
-              type="button"
-              className={`study-mode-pill ${studyMode === "16-marks" ? "active" : ""}`}
-              onClick={() => setStudyMode("16-marks")}
-              title="Generate high-scoring 16-mark structured answers with diagram placeholders"
-            >
-              <BookOpen size={13} />
-              <span>16-Mark Q&A</span>
-            </button>
-            <button
-              type="button"
-              className={`study-mode-pill ${studyMode === "unit-summary" ? "active" : ""}`}
-              onClick={() => setStudyMode("unit-summary")}
-              title="Generate quick revision cheat sheet & concept matrix"
-            >
-              <Layers size={13} />
-              <span>Quick Revision</span>
-            </button>
-            <button
-              type="button"
-              className={`study-mode-pill ${studyMode === "tanglish-explain" ? "active" : ""}`}
-              onClick={() => setStudyMode("tanglish-explain")}
-              title="Explain in beginner-friendly Tanglish with real-world analogies"
-            >
-              <Zap size={13} />
-              <span>Tanglish Explain</span>
-            </button>
-          </div>
-
-          <div className="study-bar-meta">
-            <span className="study-desc-text">{getStudyModeDescription()}</span>
-            <div className="study-chips-scroll">
-              {STUDY_QUICK_CHIPS.map((chip, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className="study-quick-chip"
-                  onClick={() => setInput(chip)}
-                  title={`Load topic: ${chip}`}
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       )}
 
@@ -639,14 +500,11 @@ export default function ChatArea({
             </div>
 
             <h1 className="welcome-title">
-              {appMode === "study" ? "Anna University CSE Exam Prep" : "What would you like to explore today?"}
+              What would you like to explore today?
             </h1>
 
             <p className="welcome-subtitle">
-              {appMode === "study"
-                ? "Tailored revision notes, 10 Part-A Q&As, 16-Mark structured answers with diagrams, cheat sheets, and simple Tanglish explanations."
-                : "Supercharged by Groq & Gemini with 25-year knowledge grounding, voice intelligence, and multimodal vision."
-              }
+              Supercharged by Groq & Gemini with 25-year knowledge grounding, voice intelligence, and multimodal vision.
             </p>
           </div>
         ) : (
@@ -693,9 +551,7 @@ export default function ChatArea({
               ) : isParsing ? (
                 <span className="attachment-status">Indexing PDF...</span>
               ) : (
-                <span className="attachment-status ready">
-                  {appMode === "study" ? "Syllabus / Notes Ready" : "Parsed"}
-                </span>
+                <span className="attachment-status ready">Parsed</span>
               )}
             </div>
             <button
@@ -719,7 +575,7 @@ export default function ChatArea({
         )}
 
         {/* Unified Command-Palette Input Dock */}
-        <div className={`command-palette-card ${appMode === "study" ? "study-input-active" : ""}`}>
+        <div className="command-palette-card">
           <input
             type="file"
             ref={fileInputRef}
@@ -739,16 +595,14 @@ export default function ChatArea({
             onKeyDown={handleKeyDown}
             placeholder={
               isParsing
-                ? "Parsing syllabus/notes document..."
+                ? "Parsing document..."
                 : voiceStatus === "listening"
                   ? "Listening... Click microphone to finish speaking..."
                   : voiceStatus === "processing"
                     ? "Transcribing voice input..."
                     : imageMode
                       ? "Describe the image you want VEXA to generate..."
-                      : appMode === "study"
-                        ? `Enter topic (e.g. 'Operating Systems - Deadlocks') for ${studyMode === "2-marks" ? "2-Mark Q&A" : studyMode === "16-marks" ? "16-Mark Answers" : studyMode === "unit-summary" ? "Quick Revision" : "Tanglish Explanation"}...`
-                        : "Ask VEXA anything or type /imagine <prompt>..."
+                      : "Ask VEXA anything or type /imagine <prompt>..."
             }
             className={`command-textarea ${voiceStatus === "listening" ? "textarea-listening" : ""} ${voiceStatus === "processing" ? "textarea-processing" : ""}`}
             disabled={isLoading || voiceStatus === "processing" || isParsing}
@@ -806,12 +660,7 @@ export default function ChatArea({
               <button
                 type="button"
                 className={`command-pill-btn image-pill ${imageMode ? "active" : ""}`}
-                onClick={() => {
-                  if (!imageMode && appMode === "study") {
-                    setAppMode("chat");
-                  }
-                  setImageMode((prev) => !prev);
-                }}
+                onClick={() => setImageMode((prev) => !prev)}
                 title={imageMode ? "AI Image Generation Active (Pollinations / FLUX)" : "Generate AI Images (or type /imagine ...)"}
               >
                 <ImageIcon size={13} className="command-pill-icon" />
@@ -835,7 +684,7 @@ export default function ChatArea({
                 type="button"
                 className={`command-pill-btn attach-pill ${selectedFile ? "has-file" : ""}`}
                 onClick={() => fileInputRef.current?.click()}
-                title={appMode === "study" ? "Upload syllabus or lecture notes PDF" : "Upload PDF or image"}
+                title="Upload PDF or image"
                 disabled={isLoading || isParsing || voiceStatus === "listening"}
               >
                 <Paperclip size={13} />
@@ -878,12 +727,12 @@ export default function ChatArea({
               {input.trim() || selectedFile ? (
                 <button
                   type="button"
-                  className={`command-send-btn active ${appMode === "study" ? "study-send" : ""}`}
+                  className="command-send-btn active"
                   onClick={handleSend}
                   disabled={isLoading || voiceStatus === "processing" || isParsing}
-                  title={appMode === "study" ? "Generate Exam Material" : "Send message"}
+                  title="Send message"
                 >
-                  {appMode === "study" ? <GraduationCap size={16} /> : <Send size={15} />}
+                  <Send size={15} />
                 </button>
               ) : (
                 <button
@@ -917,10 +766,7 @@ export default function ChatArea({
           </p>
         ) : (
           <p className="input-disclaimer">
-            {appMode === "study"
-              ? "Anna University CSE Exam Specialist • Covers 2-Marks, 16-Marks with diagrams, Revision Cheat Sheets & Tanglish explanations."
-              : "VEXA can make mistakes. Verify important code & info."
-            }
+            VEXA can make mistakes. Verify important code &amp; info.
           </p>
         )}
       </footer>
@@ -957,175 +803,6 @@ export default function ChatArea({
           align-items: center;
           gap: 12px;
           flex-shrink: 0;
-        }
-
-        .app-mode-switch {
-          display: flex;
-          align-items: center;
-          gap: 3px;
-          padding: 3px;
-          border-radius: 12px;
-          background-color: rgba(255, 255, 255, 0.04);
-          border: 1px solid var(--border-color);
-          flex-shrink: 0;
-        }
-        body.light-mode .app-mode-switch {
-          background-color: rgba(0, 0, 0, 0.03);
-        }
-
-        .mode-switch-btn {
-          display: flex;
-          align-items: center;
-          gap: 5px;
-          padding: 5px 12px;
-          border-radius: 9px;
-          font-size: 0.8rem;
-          font-weight: 550;
-          color: var(--text-muted);
-          background: transparent;
-          border: none;
-          cursor: pointer;
-          transition: all 0.2s ease;
-          white-space: nowrap;
-        }
-        .mode-switch-btn:hover {
-          color: var(--text-main);
-          background-color: rgba(255, 255, 255, 0.05);
-        }
-        .mode-switch-btn.active {
-          color: #ffffff;
-          background-color: var(--primary);
-          box-shadow: 0 2px 8px var(--primary-glow);
-        }
-        .mode-switch-btn.study.active {
-          background: linear-gradient(135deg, #0284c7, #2563eb);
-          box-shadow: 0 2px 10px rgba(37, 99, 235, 0.3);
-        }
-
-        /* Study Bar */
-        .study-agent-bar {
-          padding: 8px 1.5rem;
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-          border-bottom: 1px solid var(--border-color);
-          background-color: rgba(14, 23, 42, 0.6);
-          position: relative;
-          z-index: 15;
-          width: 100%;
-          box-sizing: border-box;
-        }
-        body.light-mode .study-agent-bar {
-          background-color: rgba(241, 245, 249, 0.85);
-        }
-
-        .study-modes-row {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          flex-wrap: wrap;
-        }
-
-        .study-bar-label {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          font-size: 0.78rem;
-          font-weight: 600;
-          color: var(--text-muted);
-          margin-right: 4px;
-        }
-
-        .study-icon-grad {
-          color: #38bdf8;
-        }
-
-        .study-mode-pill {
-          display: flex;
-          align-items: center;
-          gap: 5px;
-          padding: 4px 11px;
-          border-radius: 8px;
-          font-size: 0.76rem;
-          font-weight: 550;
-          color: var(--text-muted);
-          background-color: rgba(255, 255, 255, 0.03);
-          border: 1px solid var(--border-color);
-          cursor: pointer;
-          transition: all 0.2s ease;
-          white-space: nowrap;
-        }
-        .study-mode-pill:hover {
-          color: var(--text-main);
-          background-color: rgba(255, 255, 255, 0.07);
-          border-color: rgba(56, 189, 248, 0.4);
-        }
-        .study-mode-pill.active {
-          color: #ffffff;
-          background: linear-gradient(135deg, #0284c7, #0369a1);
-          border-color: #38bdf8;
-          box-shadow: 0 2px 10px rgba(56, 189, 248, 0.25);
-        }
-
-        .study-bar-meta {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          flex-wrap: wrap;
-        }
-
-        .study-desc-text {
-          font-size: 0.73rem;
-          color: var(--text-muted);
-          font-style: italic;
-        }
-
-        .study-chips-scroll {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          overflow-x: auto;
-          -webkit-overflow-scrolling: touch;
-          padding: 2px 0;
-          max-width: 100%;
-        }
-
-        .study-quick-chip {
-          padding: 2px 8px;
-          border-radius: 9999px;
-          font-size: 0.7rem;
-          font-weight: 500;
-          color: #38bdf8;
-          background-color: rgba(56, 189, 248, 0.08);
-          border: 1px solid rgba(56, 189, 248, 0.25);
-          cursor: pointer;
-          transition: all 0.15s ease;
-          white-space: nowrap;
-        }
-        .study-quick-chip:hover {
-          background-color: rgba(56, 189, 248, 0.18);
-          border-color: #38bdf8;
-          transform: translateY(-1px);
-        }
-
-        .study-badge {
-          background: rgba(56, 189, 248, 0.12) !important;
-          color: #38bdf8 !important;
-          border-color: rgba(56, 189, 248, 0.3) !important;
-        }
-
-        .study-input-active {
-          border-color: rgba(56, 189, 248, 0.35);
-        }
-        .study-input-active:focus-within {
-          border-color: #38bdf8 !important;
-          box-shadow: 0 0 16px rgba(56, 189, 248, 0.2) !important;
-        }
-
-        .study-send-btn.active {
-          background: linear-gradient(135deg, #0284c7, #2563eb) !important;
-          box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3) !important;
         }
 
         .model-selector-wrapper {
@@ -1416,18 +1093,6 @@ export default function ChatArea({
             font-size: 0.78rem;
             max-width: 110px;
           }
-          .mode-switch-btn {
-            padding: 4px 8px;
-            font-size: 0.75rem;
-          }
-          .study-agent-bar {
-            padding: 6px 0.75rem;
-            gap: 6px;
-          }
-          .study-mode-pill {
-            padding: 3px 8px;
-            font-size: 0.72rem;
-          }
           .message-stream-container {
             padding: 1rem 0.75rem;
           }
@@ -1471,30 +1136,6 @@ export default function ChatArea({
           .menu-btn {
             width: 32px;
             height: 32px;
-          }
-          .mode-switch-btn span {
-            display: none;
-          }
-          .mode-switch-btn {
-            padding: 6px 8px;
-          }
-          .study-agent-bar {
-            padding: 6px 0.5rem;
-          }
-          .study-modes-row {
-            gap: 4px;
-          }
-          .study-mode-pill {
-            padding: 3px 6px;
-            font-size: 0.68rem;
-          }
-          .study-bar-meta {
-            flex-direction: column;
-            align-items: flex-start;
-            gap: 4px;
-          }
-          .study-desc-text {
-            font-size: 0.68rem;
           }
           .welcome-container {
             margin: auto auto;
