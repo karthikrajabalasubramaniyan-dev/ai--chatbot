@@ -743,6 +743,9 @@ export default function App() {
       const effectiveAgentMode = Boolean(
         agentModeOverride ?? (agentMode || effectiveModel === "vexa-agent-pro")
       );
+      const effectiveLiveWeb = (effectiveAgentMode || effectiveModel === "vexa-agent-pro")
+        ? false
+        : (liveWeb !== false);
       const isGroq =
         effectiveModel === "groq" ||
         effectiveModel === "groq-oss" ||
@@ -778,7 +781,7 @@ export default function App() {
       } else if (effectiveModel === "groq-oss") {
         groqModelParam = "openai/gpt-oss-20b";
       } else if (effectiveModel === "groq" || effectiveModel === "groq-70b") {
-        groqModelParam = "llama-3.3-70b-versatile";
+        groqModelParam = effectiveAgentMode ? "vexa-agent-pro" : "llama-3.3-70b-versatile";
       }
 
       const requestPayload = {
@@ -791,7 +794,8 @@ export default function App() {
         attachment: payloadAttachment,
         image: isImage ? imageBase64Url : null,
         images: isImage && imageBase64Url ? [imageBase64Url] : [],
-        liveWeb: liveWeb !== false,
+        liveWeb: effectiveLiveWeb,
+        webSearch: effectiveLiveWeb,
         agentMode: effectiveAgentMode,
         customInstructions: memory,
         gemSystemPrompt: activeGem?.systemPrompt || "",

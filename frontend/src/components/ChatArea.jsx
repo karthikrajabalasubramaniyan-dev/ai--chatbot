@@ -104,12 +104,22 @@ export default function ChatArea({
   const effectiveAgentMode =
     typeof onToggleAgentMode === "function" ? agentMode : localAgentMode;
   const toggleAgentMode = () => {
+    const nextActive = !effectiveAgentMode;
+    if (nextActive) {
+      setLiveWebEnabled(false);
+    }
     if (typeof onToggleAgentMode === "function") {
       onToggleAgentMode();
     } else {
       setLocalAgentMode((prev) => !prev);
     }
   };
+
+  useEffect(() => {
+    if (effectiveAgentMode || inputModel === "vexa-agent-pro") {
+      setLiveWebEnabled(false);
+    }
+  }, [effectiveAgentMode, inputModel]);
 
   // PDF & Image Attachment States
   const [selectedFile, setSelectedFile] = useState(null);
@@ -655,8 +665,11 @@ export default function ChatArea({
                     const val = e.target.value;
                     setInputModel(val);
                     onChangeModel?.(val);
-                    if (val === "vexa-agent-pro" && !effectiveAgentMode) {
-                      toggleAgentMode();
+                    if (val === "vexa-agent-pro") {
+                      setLiveWebEnabled(false);
+                      if (!effectiveAgentMode) {
+                        toggleAgentMode();
+                      }
                     }
                   }}
                   className="command-model-select"

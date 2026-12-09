@@ -65,18 +65,36 @@ function extractHeaderFilename(codeLines) {
   return { filePath: "", stripFirstLine: false };
 }
 
+const KNOWN_EXT_REGEX = "[a-zA-Z0-9_\\-./]+\\.(?:html|htm|css|js|mjs|jsx|ts|tsx|json|py|svg)";
+
 /**
- * Extracts a filename hint from the line immediately preceding a code fence,
- * e.g. `### index.html`, `**style.css**`, or `` `app.js` ``.
+ * Extracts a filename hint from a standalone line or inline code paragraph
+ * right before a fenced code block, e.g. `### index.html`, `` `style.css` ``,
+ * `**1. app.js**`, or `Create \`script.js\` below:`.
  */
 function extractPrecedingLineFilename(prevLine) {
   if (!prevLine || typeof prevLine !== "string") return "";
   const trimmed = prevLine.trim();
-  if (trimmed.length > 100) return "";
+  if (!trimmed || trimmed.length > 160) return "";
 
-  const match = /(?:^|[\s`*#\-:])([a-zA-Z0-9_\-./]+\.(?:html|htm|css|js|jsx|ts|tsx|json|py|svg))(?:[\s`*:]*)$/i.exec(trimmed);
-  if (!match?.[1]) return "";
-  return sanitizeProjectPath(match[1]);
+  // 1. Prefer inline backticked filename (e.g. "Update `style.css`:" or "`index.html`")
+  const inlineMatches = [...trimmed.matchAll(/`([^`]+)`/g)];
+  for (const m of inlineMatches) {
+    const candidate = (m[1] || "").trim();
+    if (/^[a-zA-Z0-9_\-./]+\.(?:html|htm|css|js|mjs|jsx|ts|tsx|json|py|svg)$/i.test(candidate)) {
+      return sanitizeProjectPath(candidate);
+    }
+  }
+
+  // 2. Match standalone / heading / numbered-list / labeled filename (ignore URLs like https://...)
+  const cleanedLine = trimmed.replace(/https?:\/\/\S+/gi, "");
+  const wordMatch = new RegExp(
+    `(?:^|[\\s\\*#\\-:(\\[/"'])(${KNOWN_EXT_REGEX})(?=$|[\\s\\*):.,;"'\\]!?])`,
+    "i"
+  ).exec(cleanedLine);
+
+  if (!wordMatch?.[1]) return "";
+  return sanitizeProjectPath(wordMatch[1]);
 }
 
 function getExtension(filePath) {
@@ -84,10 +102,66 @@ function getExtension(filePath) {
   return parts.length > 1 ? parts.pop() : "";
 }
 
+function isHtmlLang(lang) {
+  return lang === "html" || lang === "htm";
+}
+
+function isCssLang(lang) {
+  return lang === "css";
+}
+
+function isJsLang(lang) {
+  return lang === "js" || lang === "javascript" || lang === "mjs";
+}
+
+function claimDefaultWebPath(rawLang, usedPaths) {
+  let candidates = [];
+  if (isHtmlLang(rawLang)) {
+    candidates = ["index.html"];
+  } else if (isCssLang(rawLang)) {
+    candidates = ["style.css"];
+  } else if (isJsLang(rawLang)) {
+    candidates = ["app.js", "script.js"];
+  }
+
+  for (const name of candidates) {
+    if (!usedPaths.has(name)) {
+      usedPaths.add(name);
+      return name;
+    }
+  }
+
+  if (isHtmlLang(rawLang)) {
+    let idx = 2;
+    while (usedPaths.has(`page-${idx}.html`)) idx += 1;
+    const p = `page-${idx}.html`;
+    usedPaths.add(p);
+    return p;
+  }
+  if (isCssLang(rawLang)) {
+    let idx = 2;
+    while (usedPaths.has(`style-${idx}.css`)) idx += 1;
+    const p = `style-${idx}.css`;
+    usedPaths.add(p);
+    return p;
+  }
+  if (isJsLang(rawLang)) {
+    let idx = 2;
+    while (usedPaths.has(`script-${idx}.js`)) idx += 1;
+    const p = `script-${idx}.js`;
+    usedPaths.add(p);
+    return p;
+  }
+  return "";
+}
+
 /**
  * Extracts multi-file code deliverables from a VEXA markdown response.
- * Supports ` ```lang:path/to/file.ext `, `// filename: path/to/file.ext`,
- * and preceding-line filename headings.
+ * Supports:
+ * - ` ```lang:path/to/file.ext ` or ` ```lang path/to/file.ext `
+ * - header comments (`// filename: path/to/file.ext`)
+ * - standalone or inline-code filename hints before code fences (`` `style.css` ``)
+ * - fallback defaults (`index.html`, `style.css`, `app.js`) when an HTML fence and CSS/JS fence appear without labels
  *
  * @param {string} markdownText
  * @returns {{ files: Array<{ filePath: string, fileName: string, language: string, code: string }>, hasWebPreview: boolean }}
@@ -97,13 +171,13 @@ export function extractProjectFiles(markdownText) {
     return { files: [], hasWebPreview: false };
   }
 
-  const lines = markdownText.split("\n");
-  const fileMap = new Map();
+  const lines = markdownText.replace(/\r\n/g, "\n").split("\n");
+  const parsedBlocks = [];
   let i = 0;
 
   while (i < lines.length) {
     const line = lines[i];
-    const fenceOpen = /^```([^\s:]+)(?::([^\n]+))?\s*$/.exec(line.trim());
+    const fenceOpen = /^```([^\s:]+)(?:[:\s]+([^\n]+))?\s*$/.exec(line.trim());
 
     if (!fenceOpen) {
       i += 1;
@@ -111,14 +185,17 @@ export function extractProjectFiles(markdownText) {
     }
 
     const rawLang = (fenceOpen[1] || "text").trim().toLowerCase();
-    const taggedPath = fenceOpen[2] ? sanitizeProjectPath(fenceOpen[2]) : "";
+    const rawMeta = (fenceOpen[2] || "").replace(/^(?:filename|file|path)\s*=\s*/i, "").trim();
+    const taggedPath = rawMeta ? sanitizeProjectPath(rawMeta) : "";
 
-    // Find non-empty preceding line for optional fallback hint
-    let prevNonEmpty = "";
-    for (let k = i - 1; k >= 0 && k >= i - 2; k -= 1) {
-      if (lines[k].trim()) {
-        prevNonEmpty = lines[k];
-        break;
+    // Inspect up to 3 preceding lines for a non-empty filename heading/paragraph
+    const precedingCandidates = [];
+    for (let k = i - 1; k >= 0 && k >= i - 3; k -= 1) {
+      const candidateTrimmed = lines[k].trim();
+      if (candidateTrimmed.startsWith("```")) break;
+      if (candidateTrimmed) {
+        precedingCandidates.push(lines[k]);
+        if (precedingCandidates.length >= 2) break;
       }
     }
 
@@ -145,27 +222,59 @@ export function extractProjectFiles(markdownText) {
           finalCodeLines = codeLines.slice(1);
         }
       } else {
-        const hintPath = extractPrecedingLineFilename(prevNonEmpty);
-        if (hintPath) {
-          resolvedPath = hintPath;
+        for (const candidateLine of precedingCandidates) {
+          const hintPath = extractPrecedingLineFilename(candidateLine);
+          if (hintPath) {
+            resolvedPath = hintPath;
+            break;
+          }
         }
       }
     }
 
-    if (!resolvedPath) {
-      continue;
+    parsedBlocks.push({
+      rawLang,
+      resolvedPath,
+      code: finalCodeLines.join("\n").replace(/^\n+/, "")
+    });
+  }
+
+  // Fallback bundling: if response has an HTML block plus a CSS or JS block without explicit filenames,
+  // default unlabeled web blocks to index.html, style.css, and app.js so Open Live Canvas activates.
+  const hasHtmlBlock = parsedBlocks.some(
+    (b) => isHtmlLang(b.rawLang) || ["html", "htm"].includes(getExtension(b.resolvedPath))
+  );
+  const hasCssOrJsBlock = parsedBlocks.some(
+    (b) =>
+      isCssLang(b.rawLang) ||
+      isJsLang(b.rawLang) ||
+      ["css", "js", "mjs"].includes(getExtension(b.resolvedPath))
+  );
+
+  const usedDefaultPaths = new Set(
+    parsedBlocks.map((b) => b.resolvedPath).filter(Boolean)
+  );
+
+  if (hasHtmlBlock && hasCssOrJsBlock) {
+    for (const block of parsedBlocks) {
+      if (!block.resolvedPath && (isHtmlLang(block.rawLang) || isCssLang(block.rawLang) || isJsLang(block.rawLang))) {
+        block.resolvedPath = claimDefaultWebPath(block.rawLang, usedDefaultPaths);
+      }
     }
+  }
 
-    const ext = getExtension(resolvedPath);
-    const language = EXT_TO_LANG[ext] || rawLang || "text";
-    const fileName = resolvedPath.split("/").pop() || resolvedPath;
-    const code = finalCodeLines.join("\n").replace(/^\n+/, "");
+  const fileMap = new Map();
+  for (const block of parsedBlocks) {
+    if (!block.resolvedPath) continue;
+    const ext = getExtension(block.resolvedPath);
+    const language = EXT_TO_LANG[ext] || block.rawLang || "text";
+    const fileName = block.resolvedPath.split("/").pop() || block.resolvedPath;
 
-    fileMap.set(resolvedPath, {
-      filePath: resolvedPath,
+    fileMap.set(block.resolvedPath, {
+      filePath: block.resolvedPath,
       fileName,
       language,
-      code
+      code: block.code
     });
   }
 
