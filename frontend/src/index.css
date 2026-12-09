@@ -1132,7 +1132,8 @@ body.light-mode .markdown-content tbody tr:hover td {
 }
 
 .command-pill-btn.live-web-pill.active,
-.command-pill-btn.agent-pill.active {
+.command-pill-btn.agent-pill.active,
+.command-pill-btn.image-pill.active {
   color: #10b981;
   border-color: rgba(16, 185, 129, 0.4);
   background: rgba(16, 185, 129, 0.12);
@@ -4120,4 +4121,98 @@ body.light-mode .markdown-content tbody tr:hover td {
     border-left: none;
     z-index: 250;
   }
+}
+
+/* ==========================================================================
+   AI GENERATED IMAGE CARD, SHIMMER SKELETON & DOWNLOAD ACTION
+   ========================================================================== */
+
+.ai-generated-image-card {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.ai-image-skeleton {
+  width: min(380px, 100%);
+  aspect-ratio: 1 / 1;
+  border-radius: 14px;
+  background: linear-gradient(110deg, #171717 25%, #262626 45%, #171717 65%);
+  background-size: 200% 100%;
+  animation: vexaShimmer 1.5s infinite linear;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.ai-image-skeleton-label {
+  font-size: 0.8rem;
+  color: #a1a1aa;
+  font-weight: 500;
+  background: rgba(13, 13, 13, 0.72);
+  padding: 6px 12px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+@keyframes vexaShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.ai-generated-image {
+  width: min(440px, 100%);
+  max-width: 100%;
+  height: auto;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #171717;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  display: block;
+}
+
+.ai-generated-image.is-hidden {
+  display: none;
+}
+
+.ai-generated-image.is-loaded {
+  animation: fadeIn 0.25s ease;
+}
+
+.ai-generated-image-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-image-download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 9999px;
+  background: #262626;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #fafafa;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.ai-image-download-btn:hover {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #10b981;
 }

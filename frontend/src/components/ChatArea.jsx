@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import {
   Send, Menu, Sparkles, Code, MessageSquare,
   Mic, MicOff, VolumeX, Globe, Paperclip, FileText, X, Bot,
-  GraduationCap, BookOpen, Layers, Zap
+  GraduationCap, BookOpen, Layers, Zap, Image as ImageIcon
 } from "lucide-react";
 import MessageItem from "./MessageItem";
 import TypingIndicator from "./TypingIndicator";
@@ -100,6 +100,7 @@ export default function ChatArea({
 
   // Live Web (2001–2026) Grounding & Live Search toggle
   const [liveWebEnabled, setLiveWebEnabled] = useState(true);
+  const [imageMode, setImageMode] = useState(false);
   const [localAgentMode, setLocalAgentMode] = useState(false);
   const effectiveAgentMode =
     typeof onToggleAgentMode === "function" ? agentMode : localAgentMode;
@@ -383,14 +384,14 @@ export default function ChatArea({
       images: fullDataUrl ? [fullDataUrl] : []
     } : null;
 
-    if (appMode === "study") {
+    if (appMode === "study" && !imageMode) {
       if (onStudyAgent) {
         onStudyAgent(input.trim(), studyMode, attachment);
       } else {
-        onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode);
+        onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode, imageMode);
       }
     } else {
-      onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode);
+      onSendMessage(input.trim(), attachment, inputModel, liveWebEnabled, effectiveAgentMode, imageMode);
     }
 
     setInput("");
@@ -406,10 +407,10 @@ export default function ChatArea({
 
   const handleSuggestionClick = (prompt) => {
     if (isLoading) return;
-    if (appMode === "study" && onStudyAgent) {
+    if (appMode === "study" && !imageMode && onStudyAgent) {
       onStudyAgent(prompt, studyMode, null);
     } else {
-      onSendMessage(prompt, null, inputModel, liveWebEnabled, effectiveAgentMode);
+      onSendMessage(prompt, null, inputModel, liveWebEnabled, effectiveAgentMode, imageMode);
     }
   };
 
@@ -645,9 +646,11 @@ export default function ChatArea({
                   ? "Listening... Click microphone to finish speaking..."
                   : voiceStatus === "processing"
                     ? "Transcribing voice input..."
-                    : appMode === "study"
-                      ? `Enter topic (e.g. 'Operating Systems - Deadlocks') for ${studyMode === "2-marks" ? "2-Mark Q&A" : studyMode === "16-marks" ? "16-Mark Answers" : studyMode === "unit-summary" ? "Quick Revision" : "Tanglish Explanation"}...`
-                      : "Ask VEXA anything (2001–2026 Live Knowledge)..."
+                    : imageMode
+                      ? "Describe the image you want VEXA to generate..."
+                      : appMode === "study"
+                        ? `Enter topic (e.g. 'Operating Systems - Deadlocks') for ${studyMode === "2-marks" ? "2-Mark Q&A" : studyMode === "16-marks" ? "16-Mark Answers" : studyMode === "unit-summary" ? "Quick Revision" : "Tanglish Explanation"}...`
+                        : "Ask VEXA anything or type /imagine <prompt>..."
             }
             className={`command-textarea ${voiceStatus === "listening" ? "textarea-listening" : ""} ${voiceStatus === "processing" ? "textarea-processing" : ""}`}
             disabled={isLoading || voiceStatus === "processing" || isParsing}
@@ -699,6 +702,22 @@ export default function ChatArea({
               >
                 <Code size={13} className="command-pill-icon" />
                 <span>Agent</span>
+              </button>
+
+              {/* AI Image Generation Toggle Pill */}
+              <button
+                type="button"
+                className={`command-pill-btn image-pill ${imageMode ? "active" : ""}`}
+                onClick={() => {
+                  if (!imageMode && appMode === "study") {
+                    setAppMode("chat");
+                  }
+                  setImageMode((prev) => !prev);
+                }}
+                title={imageMode ? "AI Image Generation Active (Pollinations / FLUX)" : "Generate AI Images (or type /imagine ...)"}
+              >
+                <ImageIcon size={13} className="command-pill-icon" />
+                <span>Image</span>
               </button>
 
               {/* Live Web Toggle Pill */}

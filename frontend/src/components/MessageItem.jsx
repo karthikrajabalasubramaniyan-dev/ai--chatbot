@@ -289,6 +289,44 @@ export default function MessageItem({
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
   const [isSpeakingThis, setIsSpeakingThis] = useState(false);
+  const [genImgLoaded, setGenImgLoaded] = useState(false);
+
+  useEffect(() => {
+    setGenImgLoaded(false);
+  }, [message.generatedImage]);
+
+  const handleDownloadGeneratedImage = async () => {
+    if (!message.generatedImage) return;
+    const rawSlug = (message.imagePrompt || "vexa-artwork")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 36);
+    const filename = `${rawSlug || "vexa-image"}.png`;
+
+    try {
+      let href = message.generatedImage;
+      let objectUrlToRevoke = null;
+      if (!href.startsWith("data:")) {
+        const res = await fetch(href);
+        const blob = await res.blob();
+        href = URL.createObjectURL(blob);
+        objectUrlToRevoke = href;
+      }
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      if (objectUrlToRevoke) {
+        URL.revokeObjectURL(objectUrlToRevoke);
+      }
+    } catch (err) {
+      console.warn("Image download fallback:", err);
+      window.open(message.generatedImage, "_blank", "noopener,noreferrer");
+    }
+  };
 
   const parsedProject = useMemo(
     () => (isUser ? { files: [], hasWebPreview: false } : extractProjectFiles(message.content)),
@@ -424,6 +462,43 @@ export default function MessageItem({
             )
           )}
         </div>
+
+        {/* Generated AI Image Bubble with Loading Skeleton & Download Button */}
+        {(message.imageLoading || message.generatedImage) && (
+          <div className="ai-generated-image-card">
+            {(message.imageLoading || (message.generatedImage && !genImgLoaded)) && (
+              <div className="ai-image-skeleton" role="status" aria-label="Generating image">
+                <span className="ai-image-skeleton-label">
+                  {message.imageLoading ? "Creating image with AI..." : "Rendering image..."}
+                </span>
+              </div>
+            )}
+
+            {message.generatedImage && (
+              <img
+                src={message.generatedImage}
+                alt={message.imagePrompt || "VEXA AI generated artwork"}
+                className={`ai-generated-image ${genImgLoaded ? "is-loaded" : "is-hidden"}`}
+                onLoad={() => setGenImgLoaded(true)}
+                onError={() => setGenImgLoaded(true)}
+              />
+            )}
+
+            {message.generatedImage && !message.imageLoading && (
+              <div className="ai-generated-image-actions">
+                <button
+                  type="button"
+                  className="ai-image-download-btn"
+                  onClick={handleDownloadGeneratedImage}
+                  title="Download generated image"
+                >
+                  <Download size={14} />
+                  <span>Download Image</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* VEXA Builder Workspace Action Strip (shown when multi-file code is generated) */}
         {parsedProject.files.length > 0 && (onOpenBuilderCanvas || onWriteProjectFiles) && (

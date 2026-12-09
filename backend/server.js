@@ -3620,6 +3620,124 @@ app.get("/api/youtube-search", async (req, res) => {
   return res.status(200).json({ url: fallbackUrl, source: "search-fallback" });
 });
 
+async function fetchGeneratedImageAsDataUrl(url, fetchOptions = {}, timeoutMs = 35000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      ...fetchOptions,
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+    }
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    const arrayBuffer = await res.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+    if (!contentType.startsWith("image/") || buffer.length < 256) {
+      throw new Error(`Unexpected non-image response (${contentType || "unknown"}, ${buffer.length} bytes)`);
+    }
+    const cleanMime = contentType.split(";")[0].trim() || "image/png";
+    return `data:${cleanMime};base64,${buffer.toString("base64")}`;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// POST /api/generate-image: Free AI Image Generation via Pollinations.ai with Hugging Face FLUX.1-schnell fallback
+app.post(["/api/generate-image", "/api/v1/generate-image"], async (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const cleanPrompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  if (!cleanPrompt) {
+    return res.status(400).json({
+      success: false,
+      error: "Image prompt is required."
+    });
+  }
+
+  const parsedWidth = Number(body.width);
+  const parsedHeight = Number(body.height);
+  const safeWidth = Number.isFinite(parsedWidth) ? Math.min(1536, Math.max(256, Math.round(parsedWidth))) : 1024;
+  const safeHeight = Number.isFinite(parsedHeight) ? Math.min(1536, Math.max(256, Math.round(parsedHeight))) : 1024;
+  const seed = Date.now();
+
+  const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=${safeWidth}&height=${safeHeight}&nologo=true&seed=${seed}`;
+  let lastError = null;
+
+  try {
+    const imageUrl = await fetchGeneratedImageAsDataUrl(
+      pollinationsUrl,
+      {
+        method: "GET",
+        headers: {
+          "Accept": "image/*,*/*;q=0.8",
+          "User-Agent": "VEXA-AI/2.1"
+        }
+      },
+      35000
+    );
+    return res.status(200).json({
+      success: true,
+      imageUrl,
+      prompt: cleanPrompt,
+      width: safeWidth,
+      height: safeHeight,
+      provider: "pollinations"
+    });
+  } catch (pollinationsErr) {
+    lastError = pollinationsErr?.message || "Pollinations image request failed";
+    console.warn("Pollinations image generation failed, checking HF fallback:", sanitizeError(lastError));
+  }
+
+  const hfToken = (process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || "").trim();
+  if (hfToken && !isPlaceholderKey(hfToken)) {
+    const hfEndpoints = [
+      "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+      "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell"
+    ];
+    for (const hfUrl of hfEndpoints) {
+      try {
+        const imageUrl = await fetchGeneratedImageAsDataUrl(
+          hfUrl,
+          {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${hfToken}`,
+              "Content-Type": "application/json",
+              "Accept": "image/png"
+            },
+            body: JSON.stringify({
+              inputs: cleanPrompt,
+              parameters: {
+                width: safeWidth,
+                height: safeHeight
+              }
+            })
+          },
+          45000
+        );
+        return res.status(200).json({
+          success: true,
+          imageUrl,
+          prompt: cleanPrompt,
+          width: safeWidth,
+          height: safeHeight,
+          provider: "huggingface-flux"
+        });
+      } catch (hfErr) {
+        lastError = hfErr?.message || lastError;
+        console.warn("Hugging Face FLUX.1-schnell fallback failed:", sanitizeError(lastError));
+      }
+    }
+  }
+
+  return res.status(502).json({
+    success: false,
+    error: sanitizeError(lastError || "Image generation service is temporarily unavailable.")
+  });
+});
+
 // Explicit JSON 404 handler for any unmatched /api/* route so it never falls through to HTML/empty body
 app.use("/api", (req, res) => {
   return res.status(404).json({
