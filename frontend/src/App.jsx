@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import Sidebar from "./components/Sidebar";
 import ChatArea from "./components/ChatArea";
 import BuilderCanvas from "./components/BuilderCanvas";
+import SharedChatView from "./components/SharedChatView";
 import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
 import VexaVoiceAgent from "./components/VexaVoiceAgent";
 import { playNeuralTTS, stopAudio, setPreferredVoiceLang, setPreferredSpeechRate } from "./utils/audioService";
@@ -22,7 +23,7 @@ import {
   where,
   writeBatch
 } from "firebase/firestore";
-import { auth, db, reload } from "./firebase";
+import { auth, db, reload, saveSharedChatSnapshot, deleteSharedChatSnapshot } from "./firebase";
 
 const TRUSTED_OAUTH_PROVIDERS = ["google.com", "microsoft.com", "github.com"];
 
@@ -118,6 +119,17 @@ export default function App() {
   const [linkedFolderHandle, setLinkedFolderHandle] = useState(null);
   const [autoSyncFolder, setAutoSyncFolder] = useState(true);
   const [builderSyncStatus, setBuilderSyncStatus] = useState(null);
+
+  // Public Shared Chat route & toast state
+  const [routePath, setRoutePath] = useState(() => window.location.pathname || "/");
+  const [isSharingChat, setIsSharingChat] = useState(false);
+  const [shareToast, setShareToast] = useState("");
+
+  useEffect(() => {
+    const handlePopState = () => setRoutePath(window.location.pathname || "/");
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const activeUidRef = useRef(null);
   const hydratedUidRef = useRef(null);
@@ -1249,21 +1261,47 @@ export default function App() {
     setIsSettingsOpen(true);
   };
 
-  const handleCreateShareLink = (conv) => {
-    if (!conv || !verifiedUid) return;
-    const shareId = `share-${Date.now().toString(36)}`;
-    const linkObj = {
-      id: shareId,
-      conversationId: conv.id,
-      title: conv.title || "VEXA Conversation",
-      url: `${window.location.origin}/?shared=${shareId}`,
-      createdAt: new Date().toISOString()
-    };
-    setSharedLinks((prev) => [linkObj, ...prev]);
+  const showShareToast = (msg) => {
+    setShareToast(msg);
+    setTimeout(() => {
+      setShareToast((prev) => (prev === msg ? "" : prev));
+    }, 2800);
+  };
+
+  const handleCreateShareLink = async (conv) => {
+    if (!conv || !Array.isArray(conv.messages) || conv.messages.length === 0) return null;
+    setIsSharingChat(true);
+    try {
+      const result = await saveSharedChatSnapshot(conv, "VEXA User");
+      const linkObj = {
+        id: result.id,
+        conversationId: conv.id,
+        title: conv.title || "VEXA Conversation",
+        url: result.url,
+        createdAt: result.snapshot.createdAt
+      };
+      if (verifiedUid) {
+        setSharedLinks((prev) => [linkObj, ...prev]);
+      }
+      try {
+        await navigator.clipboard.writeText(result.url);
+      } catch (_) { }
+      showShareToast("Share link copied!");
+      return linkObj;
+    } catch (err) {
+      console.error("Failed to create share link:", err);
+      showShareToast("Could not create share link.");
+      return null;
+    } finally {
+      setIsSharingChat(false);
+    }
   };
 
   const handleRevokeShareLink = (linkId) => {
     setSharedLinks((prev) => prev.filter((l) => l.id !== linkId));
+    deleteSharedChatSnapshot(linkId).catch((err) =>
+      console.warn("Could not delete shared snapshot:", err)
+    );
   };
 
   // Append a completed Live Voice Agent turn (user + AI) to the active chat thread
@@ -1337,6 +1375,20 @@ export default function App() {
 
     return targetConvId;
   };
+
+  const shareMatch = /^\/share\/([^/]+)\/?$/.exec(routePath || "");
+  const activeShareId = shareMatch?.[1] ? decodeURIComponent(shareMatch[1]) : null;
+  if (activeShareId) {
+    return (
+      <SharedChatView
+        shareId={activeShareId}
+        onContinueHome={() => {
+          window.history.pushState({}, "", "/");
+          setRoutePath("/");
+        }}
+      />
+    );
+  }
 
   if (authLoading) {
     return (
@@ -1436,6 +1488,9 @@ export default function App() {
         onWriteProjectFiles={handleWriteProjectFiles}
         onDownloadProjectZip={handleDownloadProjectZip}
         linkedFolderHandle={linkedFolderHandle}
+        onShareConversation={handleCreateShareLink}
+        isSharingChat={isSharingChat}
+        shareToast={shareToast}
       />
 
       {/* Side-by-Side VEXA Builder Live Preview & Local Folder Sync Canvas */}

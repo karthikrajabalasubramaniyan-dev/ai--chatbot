@@ -2,11 +2,13 @@ import React, { useState, useRef, useEffect } from "react";
 import {
   Send, Menu, Sparkles, Code, MessageSquare,
   Mic, MicOff, VolumeX, Globe, Paperclip, FileText, X, Bot,
-  GraduationCap, BookOpen, Layers, Zap, Image as ImageIcon
+  GraduationCap, BookOpen, Layers, Zap, Image as ImageIcon,
+  Share2, Download, Printer, Check
 } from "lucide-react";
 import MessageItem from "./MessageItem";
 import TypingIndicator from "./TypingIndicator";
 import { stopAudio, subscribeAudioState, unlockAudioPlayback } from "../utils/audioService";
+import { downloadConversationMarkdown, exportConversationPdf } from "../utils/chatExport";
 import { API_BASE } from "../utils/apiConfig";
 
 const STUDY_QUICK_CHIPS = [
@@ -38,10 +40,27 @@ export default function ChatArea({
   onOpenBuilderCanvas,
   onWriteProjectFiles,
   onDownloadProjectZip,
-  linkedFolderHandle
+  linkedFolderHandle,
+  onShareConversation,
+  isSharingChat = false,
+  shareToast = ""
 }) {
   const [input, setInput] = useState("");
   const [voiceStatus, setVoiceStatus] = useState("idle");
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [justShared, setJustShared] = useState(false);
+  const exportMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handleOutsideClick = (e) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, [exportMenuOpen]);
 
   // Mode Toggle: "chat" or "study"
   const [appMode, setAppMode] = useState("chat");
@@ -446,28 +465,103 @@ export default function ChatArea({
           </div>
         </div>
 
-        {/* Center Mode Switch Tabs */}
-        <div className="app-mode-switch glass-panel">
-          <button
-            type="button"
-            className={`mode-switch-btn ${appMode === "chat" ? "active" : ""}`}
-            onClick={() => setAppMode("chat")}
-            title="General AI Assistant"
-          >
-            <MessageSquare size={14} />
-            <span>Chat</span>
-          </button>
-          <button
-            type="button"
-            className={`mode-switch-btn study ${appMode === "study" ? "active" : ""}`}
-            onClick={() => setAppMode("study")}
-            title="Anna University CSE Exam Prep Agent"
-          >
-            <GraduationCap size={15} />
-            <span>Study Agent</span>
-          </button>
+        {/* Right Header Controls: Share, Export Menu & Mode Switch */}
+        <div className="header-right">
+          {messages.length > 0 && (
+            <>
+              <button
+                type="button"
+                className={`header-action-btn ${justShared ? "copied" : ""}`}
+                onClick={async () => {
+                  const res = await onShareConversation?.(conversation);
+                  if (res) {
+                    setJustShared(true);
+                    setTimeout(() => setJustShared(false), 2400);
+                  }
+                }}
+                disabled={isSharingChat}
+                title="Create public shareable link"
+              >
+                {justShared ? <Check size={14} /> : <Share2 size={14} />}
+                <span className="header-action-label">
+                  {isSharingChat ? "Sharing..." : justShared ? "Copied" : "Share"}
+                </span>
+              </button>
+
+              <div className="header-export-wrap" ref={exportMenuRef}>
+                <button
+                  type="button"
+                  className="header-action-btn"
+                  onClick={() => setExportMenuOpen((prev) => !prev)}
+                  title="Export conversation"
+                  aria-expanded={exportMenuOpen}
+                >
+                  <Download size={14} />
+                  <span className="header-action-label">Export</span>
+                </button>
+
+                {exportMenuOpen && (
+                  <div className="header-export-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="header-export-item"
+                      onClick={() => {
+                        downloadConversationMarkdown(conversation);
+                        setExportMenuOpen(false);
+                      }}
+                    >
+                      <FileText size={14} />
+                      <span>Download Markdown (.md)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="header-export-item"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        exportConversationPdf(conversation);
+                      }}
+                    >
+                      <Printer size={14} />
+                      <span>Save as PDF</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* Mode Switch Tabs */}
+          <div className="app-mode-switch glass-panel">
+            <button
+              type="button"
+              className={`mode-switch-btn ${appMode === "chat" ? "active" : ""}`}
+              onClick={() => setAppMode("chat")}
+              title="General AI Assistant"
+            >
+              <MessageSquare size={14} />
+              <span>Chat</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-switch-btn study ${appMode === "study" ? "active" : ""}`}
+              onClick={() => setAppMode("study")}
+              title="Anna University CSE Exam Prep Agent"
+            >
+              <GraduationCap size={15} />
+              <span>Study Agent</span>
+            </button>
+          </div>
         </div>
       </header>
+
+      {shareToast && (
+        <div className="vexa-share-toast" role="status" aria-live="polite">
+          <Check size={14} className="vexa-share-toast-icon" />
+          <span>{shareToast}</span>
+        </div>
+      )}
 
       {/* Study Agent Navigation & Quick Mode Selector Bar */}
       {appMode === "study" && (
@@ -557,6 +651,10 @@ export default function ChatArea({
           </div>
         ) : (
           <div className="message-list">
+            <div className="print-only-header">
+              <h1>{conversation?.title || "VEXA Conversation"}</h1>
+              <p>Exported from VEXA AI • {new Date().toLocaleDateString()}</p>
+            </div>
             {messages.map((msg) => (
               <MessageItem
                 key={msg.id}
