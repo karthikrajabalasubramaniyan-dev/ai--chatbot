@@ -3630,13 +3630,19 @@ async function fetchGeneratedImageAsDataUrl(url, fetchOptions = {}, timeoutMs = 
     });
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
-      throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+      const err = new Error(`HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+      err.status = res.status;
+      err.errText = errBody;
+      throw err;
     }
     const contentType = (res.headers.get("content-type") || "").toLowerCase();
     const arrayBuffer = await res.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
     if (!contentType.startsWith("image/") || buffer.length < 256) {
-      throw new Error(`Unexpected non-image response (${contentType || "unknown"}, ${buffer.length} bytes)`);
+      const err = new Error(`Unexpected non-image response (${contentType || "unknown"}, ${buffer.length} bytes)`);
+      err.status = res.status;
+      err.errText = `Non-image content-type: ${contentType || "unknown"} (${buffer.length} bytes)`;
+      throw err;
     }
     const cleanMime = contentType.split(";")[0].trim() || "image/png";
     return `data:${cleanMime};base64,${buffer.toString("base64")}`;
@@ -3663,47 +3669,47 @@ app.post(["/api/generate-image", "/api/v1/generate-image"], async (req, res) => 
 
   let lastError = null;
 
-  // Primary: Hugging Face FLUX.1-schnell when HF_TOKEN / HUGGINGFACE_API_KEY is configured
-  const hfToken = (process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || "").trim();
+  // Primary: Hugging Face FLUX.1-schnell via router.huggingface.co
+  const hfToken = (
+    process.env.HF_TOKEN ||
+    process.env.HUGGINGFACE_API_KEY ||
+    process.env.HF_API_KEY ||
+    process.env.HUGGINGFACE_TOKEN ||
+    ""
+  ).trim();
+
   if (hfToken && !isPlaceholderKey(hfToken)) {
-    const hfEndpoints = [
-      "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
-      "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell"
-    ];
-    for (const hfUrl of hfEndpoints) {
-      try {
-        const imageUrl = await fetchGeneratedImageAsDataUrl(
-          hfUrl,
-          {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${hfToken}`,
-              "Content-Type": "application/json",
-              "Accept": "image/png"
-            },
-            body: JSON.stringify({
-              inputs: cleanPrompt,
-              parameters: {
-                width: safeWidth,
-                height: safeHeight
-              }
-            })
+    const hfUrl = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell";
+    try {
+      const imageUrl = await fetchGeneratedImageAsDataUrl(
+        hfUrl,
+        {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${hfToken}`,
+            "Content-Type": "application/json",
+            "Accept": "image/png"
           },
-          45000
-        );
-        return res.status(200).json({
-          success: true,
-          imageUrl,
-          prompt: cleanPrompt,
-          width: safeWidth,
-          height: safeHeight,
-          provider: "FLUX.1-schnell"
-        });
-      } catch (hfErr) {
-        lastError = hfErr?.message || "Hugging Face FLUX.1-schnell request failed";
-        console.warn("Hugging Face FLUX.1-schnell attempt failed:", sanitizeError(lastError));
-      }
+          body: JSON.stringify({ inputs: cleanPrompt })
+        },
+        45000
+      );
+      return res.status(200).json({
+        success: true,
+        imageUrl,
+        prompt: cleanPrompt,
+        width: safeWidth,
+        height: safeHeight,
+        provider: "FLUX.1-schnell"
+      });
+    } catch (hfErr) {
+      const status = hfErr?.status || 0;
+      const errText = sanitizeError(hfErr?.errText || hfErr?.message || "Unknown HF FLUX error");
+      lastError = `HTTP ${status}: ${errText}`;
+      console.error("HF FLUX error:", status, errText);
     }
+  } else {
+    console.warn("HF FLUX skipped: missing HF_TOKEN / HUGGINGFACE_API_KEY / HF_API_KEY / HUGGINGFACE_TOKEN");
   }
 
   // Fallback: Pollinations.ai (model=flux) if HF token is missing or fails
