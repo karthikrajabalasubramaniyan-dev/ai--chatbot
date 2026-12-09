@@ -778,7 +778,7 @@ export default function App() {
       );
 
       try {
-        const directPollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt)}?width=1024&height=1024&nologo=true&seed=${Date.now()}`;
+        const directPollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt)}?width=1024&height=1024&model=flux&seed=${Date.now()}`;
         let resolvedImageUrl = directPollinationsUrl;
         let resolvedPromptText = imagePrompt;
         let providerLabel = "Pollinations Direct";
@@ -801,7 +801,7 @@ export default function App() {
             resolvedImageUrl = imgData.imageUrl;
             resolvedPromptText = imgData.prompt || imagePrompt;
             providerLabel =
-              imgData.provider === "huggingface-flux"
+              imgData.provider === "huggingface-flux" || imgData.provider === "FLUX.1-schnell"
                 ? "FLUX.1-schnell"
                 : imgData.provider === "Pollinations Direct"
                   ? "Pollinations Direct"

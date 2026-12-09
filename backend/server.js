@@ -3645,7 +3645,7 @@ async function fetchGeneratedImageAsDataUrl(url, fetchOptions = {}, timeoutMs = 
   }
 }
 
-// POST /api/generate-image: Free AI Image Generation via Pollinations.ai with Hugging Face FLUX.1-schnell fallback
+// POST /api/generate-image: Free AI Image Generation (Hugging Face FLUX.1-schnell primary, Pollinations.ai fallback)
 app.post(["/api/generate-image", "/api/v1/generate-image"], async (req, res) => {
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const cleanPrompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
@@ -3660,36 +3660,10 @@ app.post(["/api/generate-image", "/api/v1/generate-image"], async (req, res) => 
   const parsedHeight = Number(body.height);
   const safeWidth = Number.isFinite(parsedWidth) ? Math.min(1536, Math.max(256, Math.round(parsedWidth))) : 1024;
   const safeHeight = Number.isFinite(parsedHeight) ? Math.min(1536, Math.max(256, Math.round(parsedHeight))) : 1024;
-  const seed = Date.now();
 
-  const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=${safeWidth}&height=${safeHeight}&nologo=true&seed=${seed}`;
   let lastError = null;
 
-  try {
-    const imageUrl = await fetchGeneratedImageAsDataUrl(
-      pollinationsUrl,
-      {
-        method: "GET",
-        headers: {
-          "Accept": "image/*,*/*;q=0.8",
-          "User-Agent": "VEXA-AI/2.1"
-        }
-      },
-      35000
-    );
-    return res.status(200).json({
-      success: true,
-      imageUrl,
-      prompt: cleanPrompt,
-      width: safeWidth,
-      height: safeHeight,
-      provider: "pollinations"
-    });
-  } catch (pollinationsErr) {
-    lastError = pollinationsErr?.message || "Pollinations image request failed";
-    console.warn("Pollinations image generation failed, checking HF fallback:", sanitizeError(lastError));
-  }
-
+  // Primary: Hugging Face FLUX.1-schnell when HF_TOKEN / HUGGINGFACE_API_KEY is configured
   const hfToken = (process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || "").trim();
   if (hfToken && !isPlaceholderKey(hfToken)) {
     const hfEndpoints = [
@@ -3723,13 +3697,40 @@ app.post(["/api/generate-image", "/api/v1/generate-image"], async (req, res) => 
           prompt: cleanPrompt,
           width: safeWidth,
           height: safeHeight,
-          provider: "huggingface-flux"
+          provider: "FLUX.1-schnell"
         });
       } catch (hfErr) {
-        lastError = hfErr?.message || lastError;
-        console.warn("Hugging Face FLUX.1-schnell fallback failed:", sanitizeError(lastError));
+        lastError = hfErr?.message || "Hugging Face FLUX.1-schnell request failed";
+        console.warn("Hugging Face FLUX.1-schnell attempt failed:", sanitizeError(lastError));
       }
     }
+  }
+
+  // Fallback: Pollinations.ai (model=flux) if HF token is missing or fails
+  const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=${safeWidth}&height=${safeHeight}&model=flux&seed=${Date.now()}`;
+  try {
+    const imageUrl = await fetchGeneratedImageAsDataUrl(
+      pollinationsUrl,
+      {
+        method: "GET",
+        headers: {
+          "Accept": "image/*,*/*;q=0.8",
+          "User-Agent": "VEXA-AI/2.1"
+        }
+      },
+      35000
+    );
+    return res.status(200).json({
+      success: true,
+      imageUrl,
+      prompt: cleanPrompt,
+      width: safeWidth,
+      height: safeHeight,
+      provider: "pollinations"
+    });
+  } catch (pollinationsErr) {
+    lastError = pollinationsErr?.message || lastError || "Pollinations image request failed";
+    console.warn("Pollinations server-side fetch fallback failed, returning direct URL:", sanitizeError(lastError));
   }
 
   return res.status(200).json({
