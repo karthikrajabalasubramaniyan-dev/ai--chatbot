@@ -4674,7 +4674,9 @@ body.light-mode .markdown-content tbody tr:hover td {
 
 .model-picker-trigger {
   cursor: pointer;
-  gap: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-weight: 550;
 }
 
@@ -4751,7 +4753,7 @@ body.light-mode .markdown-content tbody tr:hover td {
   background: rgba(255, 255, 255, 0.28);
 }
 
-.model-picker-group + .model-picker-group {
+.model-picker-group+.model-picker-group {
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
@@ -4797,11 +4799,10 @@ body.light-mode .markdown-content tbody tr:hover td {
 }
 
 .model-picker-option-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  background: #0d0d0d;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  width: 22px;
+  height: 22px;
+  background: transparent;
+  border: none;
   display: flex;
   align-items: center;
   justify-content: center;

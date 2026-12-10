@@ -109,103 +109,63 @@ export function findModelOption(modelId) {
   );
 }
 
+const PROVIDER_ACCENTS = {
+  nvidia: { dot: "#76B900", stroke: "rgba(118, 185, 0, 0.34)" },
+  groq: { dot: "#F55036", stroke: "rgba(245, 80, 54, 0.34)" },
+  gemini: { dot: "#60a5fa", stroke: "rgba(96, 165, 250, 0.34)" },
+  vexa: { dot: "#10b981", stroke: "rgba(16, 185, 129, 0.34)" },
+  openai: { dot: "#34d399", stroke: "rgba(52, 211, 153, 0.34)" },
+  claude: { dot: "#fbbf24", stroke: "rgba(251, 191, 36, 0.34)" },
+  default: { dot: "#38bdf8", stroke: "rgba(255, 255, 255, 0.16)" }
+};
+
 /**
- * Crisp inline SVG provider badges for Groq, NVIDIA, VEXA, Gemini, OpenAI, and Claude.
+ * Antigravity-style compact Hydrogen (H) element micro-badge with subtle provider accent.
  */
 export function ProviderIcon({ provider, size = 18 }) {
-  switch (provider) {
-    case "nvidia":
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="provider-svg-icon">
-          <rect x="2" y="4" width="20" height="16" rx="4" fill="rgba(118, 185, 0, 0.16)" stroke="#76B900" strokeWidth="1.6" />
-          <path
-            d="M5.5 12C7.4 8.9 10.6 7.5 13.8 8.3C16.1 8.9 17.7 10.6 18.2 12.6C16.7 15.1 13.8 16.5 10.7 15.8C8.8 15.4 7.3 14.1 6.7 12.4C7.9 10.9 9.8 10.3 11.7 10.8C13.2 11.2 14.1 12.3 14.3 13.4C13.2 14.2 11.6 14.4 10.3 13.8C9.6 13.4 9.2 12.9 9.1 12.3"
-            stroke="#76B900"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
+  const palette = PROVIDER_ACCENTS[provider] || PROVIDER_ACCENTS.default;
+  const borderStroke = size <= 16 ? "rgba(255, 255, 255, 0.16)" : palette.stroke;
+  const dotColor = size <= 16 && !provider ? "#38bdf8" : palette.dot;
 
-    case "groq":
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="provider-svg-icon">
-          <circle cx="12" cy="12" r="9" fill="rgba(245, 80, 54, 0.14)" stroke="#F55036" strokeWidth="1.7" />
-          <path
-            d="M13.2 7L8.8 12.5H12.2L10.8 17L15.4 11.5H12L13.2 7Z"
-            fill="#F55036"
-            stroke="#F55036"
-            strokeWidth="0.6"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
-
-    case "vexa":
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="provider-svg-icon">
-          <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill="rgba(16, 185, 129, 0.14)" stroke="rgba(16, 185, 129, 0.55)" strokeWidth="1.4" />
-          <path
-            d="M7 7.5L12 17L17 7.5"
-            stroke="#10b981"
-            strokeWidth="2.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
-
-    case "gemini":
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="provider-svg-icon">
-          <defs>
-            <linearGradient id={`gem-grad-${size}`} x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#60a5fa" />
-              <stop offset="100%" stopColor="#a855f7" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M12 2.5C12.7 7.9 16.1 11.3 21.5 12C16.1 12.7 12.7 16.1 12 21.5C11.3 16.1 7.9 12.7 2.5 12C7.9 11.3 11.3 7.9 12 2.5Z"
-            fill={`url(#gem-grad-${size})`}
-          />
-        </svg>
-      );
-
-    case "openai":
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="provider-svg-icon">
-          <circle cx="12" cy="12" r="8.8" stroke="#10b981" strokeWidth="1.6" fill="rgba(16, 185, 129, 0.1)" />
-          <path
-            d="M12 6.5V17.5M7.2 9.2L16.8 14.8M16.8 9.2L7.2 14.8"
-            stroke="#10b981"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-          />
-          <circle cx="12" cy="12" r="2.2" fill="#181818" stroke="#10b981" strokeWidth="1.4" />
-        </svg>
-      );
-
-    case "claude":
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="provider-svg-icon">
-          <circle cx="12" cy="12" r="9" fill="rgba(245, 158, 11, 0.13)" />
-          <path
-            d="M12 4.5V19.5M4.5 12H19.5M6.7 6.7L17.3 17.3M17.3 6.7L6.7 17.3"
-            stroke="#f59e0b"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
-
-    default:
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="provider-svg-icon">
-          <circle cx="12" cy="12" r="8" stroke="#10b981" strokeWidth="1.8" />
-        </svg>
-      );
-  }
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className="provider-svg-icon"
+    >
+      <rect
+        x="0.75"
+        y="0.75"
+        width="14.5"
+        height="14.5"
+        rx="4.5"
+        fill="#1c1c20"
+        stroke={borderStroke}
+        strokeWidth="1.2"
+      />
+      {/* Subtle orbital arc */}
+      <path
+        d="M9.7 2.4C11.4 2.8 12.9 4.1 13.4 5.8"
+        stroke="#a78bfa"
+        strokeOpacity="0.45"
+        strokeWidth="0.9"
+        strokeLinecap="round"
+      />
+      {/* Clean geometric H monogram */}
+      <path
+        d="M4.6 4.7V11.3M11.1 5.2V11.3M4.6 8H11.1"
+        stroke="#e4e4e7"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {/* Top-right electron accent dot */}
+      <circle cx="12.2" cy="3.6" r="1.3" fill={dotColor} />
+    </svg>
+  );
 }
 
 export default function ModelPickerPopover({ activeModelId, onSelect }) {

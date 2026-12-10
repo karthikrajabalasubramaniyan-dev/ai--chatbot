@@ -647,7 +647,7 @@ export default function ChatArea({
                 aria-haspopup="listbox"
                 aria-expanded={isModelPickerOpen}
               >
-                <ProviderIcon provider={activeModelOption.provider} size={14} />
+                <ProviderIcon provider={activeModelOption.provider} size={16} />
                 <span className="command-model-trigger-label">{activeModelOption.label}</span>
                 <ChevronUp size={13} className={`model-picker-chevron ${isModelPickerOpen ? "open" : ""}`} />
               </button>
