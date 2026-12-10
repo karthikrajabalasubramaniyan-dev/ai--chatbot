@@ -1055,6 +1055,7 @@ body.light-mode .markdown-content tbody tr:hover td {
 }
 
 .command-action-bar {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4661,4 +4662,227 @@ body.light-mode .markdown-content tbody tr:hover td {
     box-shadow: none !important;
     border: 1px solid #cbd5e1 !important;
   }
+
+  .model-picker-popover {
+    display: none !important;
+  }
+}
+
+/* ==========================================================================
+   CUSTOM DARK-MODE MODEL PICKER POPOVER (DESKTOP & MOBILE)
+   ========================================================================== */
+
+.model-picker-trigger {
+  cursor: pointer;
+  gap: 6px;
+  font-weight: 550;
+}
+
+.model-picker-trigger.open {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.provider-svg-icon {
+  flex-shrink: 0;
+  display: block;
+}
+
+.command-model-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  color: #fafafa;
+  font-size: 0.78rem;
+}
+
+.model-picker-chevron {
+  color: #8e8ea0;
+  flex-shrink: 0;
+  transition: transform 0.16s ease, color 0.15s ease;
+}
+
+.model-picker-chevron.open {
+  transform: rotate(180deg);
+  color: #fafafa;
+}
+
+@media (max-width: 640px) {
+  .command-model-trigger-label {
+    font-size: 0.72rem;
+  }
+}
+
+.model-picker-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  width: min(356px, calc(100vw - 24px));
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: #181818;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  padding: 8px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.68);
+  z-index: 90;
+  box-sizing: border-box;
+  animation: fadeIn 0.15s ease-out;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.model-picker-popover::-webkit-scrollbar {
+  width: 5px;
+}
+
+.model-picker-popover::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.model-picker-popover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+
+.model-picker-popover::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.model-picker-group + .model-picker-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.model-picker-group-label {
+  padding: 4px 10px 5px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #71717a;
+  user-select: none;
+}
+
+.model-picker-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.model-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+  box-sizing: border-box;
+}
+
+.model-picker-option:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.model-picker-option.is-selected {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.model-picker-option-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: #0d0d0d;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.model-picker-option-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.model-picker-option-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.model-picker-option-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #fafafa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-picker-tag {
+  font-size: 0.64rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #d4d4d8;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.model-picker-tag.provider-nvidia {
+  background: rgba(118, 185, 0, 0.14);
+  color: #9ae62e;
+}
+
+.model-picker-tag.provider-groq {
+  background: rgba(245, 80, 54, 0.14);
+  color: #fb816d;
+}
+
+.model-picker-tag.provider-vexa,
+.model-picker-tag.provider-openai {
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+}
+
+.model-picker-tag.provider-gemini {
+  background: rgba(96, 165, 250, 0.15);
+  color: #93c5fd;
+}
+
+.model-picker-tag.provider-claude {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+}
+
+.model-picker-option-desc {
+  font-size: 0.72rem;
+  color: #8e8ea0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-picker-option-check {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #10b981;
+  flex-shrink: 0;
 }

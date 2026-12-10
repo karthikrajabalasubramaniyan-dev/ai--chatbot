@@ -1,11 +1,12 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
   Send, Menu, Code,
-  Mic, MicOff, VolumeX, Globe, Paperclip, FileText, X, Bot,
+  Mic, MicOff, VolumeX, Globe, Paperclip, FileText, X, ChevronUp,
   Image as ImageIcon, Share2, Download, Printer, Check
 } from "lucide-react";
 import MessageItem from "./MessageItem";
 import TypingIndicator from "./TypingIndicator";
+import ModelPickerPopover, { ProviderIcon, findModelOption } from "./ModelPicker";
 import { stopAudio, subscribeAudioState, unlockAudioPlayback } from "../utils/audioService";
 import { downloadConversationMarkdown, exportConversationPdf } from "../utils/chatExport";
 import { API_BASE } from "../utils/apiConfig";
@@ -38,7 +39,9 @@ export default function ChatArea({
   const [voiceStatus, setVoiceStatus] = useState("idle");
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [justShared, setJustShared] = useState(false);
+  const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const exportMenuRef = useRef(null);
+  const modelPickerRef = useRef(null);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -50,6 +53,26 @@ export default function ChatArea({
     document.addEventListener("mousedown", handleOutsideClick);
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [exportMenuOpen]);
+
+  useEffect(() => {
+    if (!isModelPickerOpen) return;
+    const handleOutside = (e) => {
+      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target)) {
+        setIsModelPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setIsModelPickerOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isModelPickerOpen]);
 
   // Handle external prompt insertion from Prompt Vault
   useEffect(() => {
@@ -73,33 +96,8 @@ export default function ChatArea({
     }
   }, [activeModel]);
 
-  const getModelStatusLabel = (model) => {
-    switch (model) {
-      case "vexa-agent-pro":
-        return "VEXA-Agent-Pro (Coding & Actions)";
-      case "nvidia/llama-3.3-nemotron-super-49b-v1":
-      case "nvidia":
-        return "NVIDIA Nemotron 49B";
-      case "deepseek-ai/deepseek-r1":
-        return "DeepSeek R1 (NVIDIA)";
-      case "meta/llama-3.3-70b-instruct":
-        return "Llama 3.3 70B (NVIDIA)";
-      case "qwen/qwen2.5-coder-32b-instruct":
-        return "Qwen 2.5 Coder 32B (NVIDIA)";
-      case "groq":
-        return "Groq Llama 3.3 70B";
-      case "groq-oss":
-        return "Groq GPT-OSS 20B";
-      case "gemini":
-        return "Gemini 2.5 Flash";
-      case "openai":
-        return "OpenAI GPT-4o-mini";
-      case "claude":
-        return "Claude 3.5 Sonnet";
-      default:
-        return "Groq Llama 3.3 70B";
-    }
-  };
+  const activeModelOption = findModelOption(inputModel);
+  const getModelStatusLabel = (model) => findModelOption(model).statusLabel;
 
   // Live Web (2001–2026) Grounding & Live Search toggle
   const [liveWebEnabled, setLiveWebEnabled] = useState(true);
@@ -618,41 +616,41 @@ export default function ChatArea({
           />
 
           {/* Clean Bottom Action Bar */}
-          <div className="command-action-bar">
-            <div className="command-actions-left">
-              {/* Model Selector Pill */}
-              <div className="command-pill-model">
-                <Bot size={13} className="command-pill-icon" />
-                <select
-                  value={inputModel}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setInputModel(val);
-                    onChangeModel?.(val);
-                    if (val === "vexa-agent-pro") {
-                      setLiveWebEnabled(false);
-                      if (!effectiveAgentMode) {
-                        toggleAgentMode();
-                      }
+          <div className="command-action-bar" ref={modelPickerRef}>
+            {isModelPickerOpen && (
+              <ModelPickerPopover
+                activeModelId={inputModel}
+                onSelect={(selectedItem) => {
+                  const val = selectedItem.id;
+                  setInputModel(val);
+                  onChangeModel?.(val);
+                  if (val === "vexa-agent-pro") {
+                    setLiveWebEnabled(false);
+                    if (!effectiveAgentMode) {
+                      toggleAgentMode();
                     }
-                  }}
-                  className="command-model-select"
-                  title="Select AI Model"
-                  disabled={isLoading}
-                  aria-label="Select AI Model"
-                >
-                  <option value="groq">Groq 70B</option>
-                  <option value="groq-oss">Groq GPT-OSS 20B</option>
-                  <option value="vexa-agent-pro">VEXA-Agent-Pro (Coding &amp; Actions)</option>
-                  <option value="nvidia/llama-3.3-nemotron-super-49b-v1">NVIDIA Nemotron 49B</option>
-                  <option value="deepseek-ai/deepseek-r1">DeepSeek R1 (NVIDIA)</option>
-                  <option value="meta/llama-3.3-70b-instruct">Llama 3.3 70B (NVIDIA)</option>
-                  <option value="qwen/qwen2.5-coder-32b-instruct">Qwen 2.5 Coder (NVIDIA)</option>
-                  <option value="gemini">Gemini</option>
-                  <option value="openai">OpenAI</option>
-                  <option value="claude">Claude</option>
-                </select>
-              </div>
+                  }
+                  setIsModelPickerOpen(false);
+                }}
+              />
+            )}
+
+            <div className="command-actions-left">
+              {/* Custom Dark-Mode Model Selector Pill Trigger */}
+              <button
+                type="button"
+                className={`command-pill-model model-picker-trigger ${isModelPickerOpen ? "open" : ""}`}
+                onClick={() => setIsModelPickerOpen((prev) => !prev)}
+                title={`Select AI Model (${activeModelOption.label})`}
+                disabled={isLoading}
+                aria-label="Select AI Model"
+                aria-haspopup="listbox"
+                aria-expanded={isModelPickerOpen}
+              >
+                <ProviderIcon provider={activeModelOption.provider} size={14} />
+                <span className="command-model-trigger-label">{activeModelOption.label}</span>
+                <ChevronUp size={13} className={`model-picker-chevron ${isModelPickerOpen ? "open" : ""}`} />
+              </button>
 
               {/* Autonomous Coding Agent Mode Pill */}
               <button
