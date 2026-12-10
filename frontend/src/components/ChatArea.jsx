@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
-  Send, Menu, Code,
+  Send, Menu, Code, Plus,
   Mic, MicOff, VolumeX, Globe, Paperclip, FileText, X, ChevronUp,
   Image as ImageIcon, Share2, Download, Printer, Check
 } from "lucide-react";
@@ -43,8 +43,10 @@ export default function ChatArea({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [justShared, setJustShared] = useState(false);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
+  const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
   const exportMenuRef = useRef(null);
   const modelPickerRef = useRef(null);
+  const toolsMenuRef = useRef(null);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -58,15 +60,19 @@ export default function ChatArea({
   }, [exportMenuOpen]);
 
   useEffect(() => {
-    if (!isModelPickerOpen) return;
+    if (!isModelPickerOpen && !isToolsMenuOpen) return;
     const handleOutside = (e) => {
-      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target)) {
+      if (isModelPickerOpen && modelPickerRef.current && !modelPickerRef.current.contains(e.target)) {
         setIsModelPickerOpen(false);
+      }
+      if (isToolsMenuOpen && toolsMenuRef.current && !toolsMenuRef.current.contains(e.target)) {
+        setIsToolsMenuOpen(false);
       }
     };
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
         setIsModelPickerOpen(false);
+        setIsToolsMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", handleOutside);
@@ -75,7 +81,7 @@ export default function ChatArea({
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isModelPickerOpen]);
+  }, [isModelPickerOpen, isToolsMenuOpen]);
 
   // Handle external prompt insertion from Prompt Vault
   useEffect(() => {
@@ -117,6 +123,18 @@ export default function ChatArea({
       onToggleAgentMode();
     } else {
       setLocalAgentMode((prev) => !prev);
+    }
+  };
+
+  const isAgentActive = effectiveAgentMode || inputModel === "vexa-agent-pro";
+
+  const handleTurnOffAgent = () => {
+    if (inputModel === "vexa-agent-pro") {
+      setInputModel("groq");
+      onChangeModel?.("groq");
+    }
+    if (effectiveAgentMode) {
+      toggleAgentMode();
     }
   };
 
@@ -598,6 +616,59 @@ export default function ChatArea({
             style={{ display: "none" }}
           />
 
+          {/* Active Tool Indicator Chips (Dismissible) */}
+          {(isAgentActive || imageMode || liveWebEnabled) && (
+            <div className="composer-active-chips" role="list" aria-label="Active tools">
+              {isAgentActive && (
+                <span className="active-tool-chip agent" role="listitem">
+                  <Code size={12} />
+                  <span>{t("agent")}</span>
+                  <button
+                    type="button"
+                    className="active-tool-chip-dismiss"
+                    onClick={handleTurnOffAgent}
+                    title="Turn off Agent Mode"
+                    aria-label="Turn off Agent Mode"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+
+              {imageMode && (
+                <span className="active-tool-chip image" role="listitem">
+                  <ImageIcon size={12} />
+                  <span>{t("image")}</span>
+                  <button
+                    type="button"
+                    className="active-tool-chip-dismiss"
+                    onClick={() => setImageMode(false)}
+                    title="Turn off Image Generation"
+                    aria-label="Turn off Image Generation"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+
+              {liveWebEnabled && (
+                <span className="active-tool-chip live-web" role="listitem">
+                  <Globe size={12} />
+                  <span>{t("liveWeb")}</span>
+                  <button
+                    type="button"
+                    className="active-tool-chip-dismiss"
+                    onClick={() => setLiveWebEnabled(false)}
+                    title="Turn off Live Web Search"
+                    aria-label="Turn off Live Web Search"
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             rows={2}
@@ -619,106 +690,181 @@ export default function ChatArea({
             disabled={isLoading || voiceStatus === "processing" || isParsing}
           />
 
-          {/* Clean Bottom Action Bar */}
-          <div className="command-action-bar" ref={modelPickerRef}>
-            {isModelPickerOpen && (
-              <ModelPickerPopover
-                activeModelId={inputModel}
-                onSelect={(selectedItem) => {
-                  const val = selectedItem.id;
-                  setInputModel(val);
-                  onChangeModel?.(val);
-                  if (val === "vexa-agent-pro") {
-                    setLiveWebEnabled(false);
-                    if (!effectiveAgentMode) {
-                      toggleAgentMode();
-                    }
-                  }
-                  setIsModelPickerOpen(false);
-                }}
-              />
-            )}
-
+          {/* Clean Single-Row Bottom Action Bar */}
+          <div className="command-action-bar">
             <div className="command-actions-left">
-              {/* Custom Dark-Mode Model Selector Pill Trigger */}
-              <button
-                type="button"
-                className={`command-pill-model model-picker-trigger ${isModelPickerOpen ? "open" : ""}`}
-                onClick={() => setIsModelPickerOpen((prev) => !prev)}
-                title={`Select AI Model (${activeModelOption.label})`}
-                disabled={isLoading}
-                aria-label="Select AI Model"
-                aria-haspopup="listbox"
-                aria-expanded={isModelPickerOpen}
-              >
-                <ProviderIcon modelId={activeModelOption.id} provider={activeModelOption.provider} size={17} />
-                <span className="command-model-trigger-label">{activeModelOption.label}</span>
-                <ChevronUp size={13} className={`model-picker-chevron ${isModelPickerOpen ? "open" : ""}`} />
-              </button>
+              {/* Compact '+' Tools & Attachments Button + Upward Popover */}
+              <div className="tools-menu-wrap" ref={toolsMenuRef}>
+                {isToolsMenuOpen && (
+                  <div className="composer-tools-popover" role="menu" aria-label="Tools and attachments">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`composer-tools-item ${selectedFile ? "active" : ""}`}
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                      disabled={isLoading || isParsing || voiceStatus === "listening"}
+                    >
+                      <span className="composer-tools-item-icon">
+                        <Paperclip size={15} />
+                      </span>
+                      <span className="composer-tools-item-body">
+                        <span className="composer-tools-item-title">
+                          {selectedFile ? selectedFile.name : "Attach File / Image"}
+                        </span>
+                        <span className="composer-tools-item-desc">PDF document or image</span>
+                      </span>
+                    </button>
 
-              {/* Autonomous Coding Agent Mode Pill */}
-              <button
-                type="button"
-                className={`command-pill-btn agent-pill ${effectiveAgentMode || inputModel === "vexa-agent-pro" ? "active" : ""}`}
-                onClick={toggleAgentMode}
-                title={
-                  effectiveAgentMode || inputModel === "vexa-agent-pro"
-                    ? "VEXA Coding Agent Mode Active (Plan -> Implementation -> Multi-file Code)"
-                    : "Enable Autonomous VEXA Coding Agent Mode"
-                }
-              >
-                <Code size={13} className="command-pill-icon" />
-                <span>{t("agent")}</span>
-              </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={imageMode}
+                      className={`composer-tools-item ${imageMode ? "active" : ""}`}
+                      onClick={() => {
+                        setImageMode((prev) => !prev);
+                        setIsToolsMenuOpen(false);
+                      }}
+                    >
+                      <span className="composer-tools-item-icon">
+                        <ImageIcon size={15} />
+                      </span>
+                      <span className="composer-tools-item-body">
+                        <span className="composer-tools-item-title">Generate Image</span>
+                        <span className="composer-tools-item-desc">/imagine mode with FLUX</span>
+                      </span>
+                      <span className={`tools-status-dot ${imageMode ? "on" : "off"}`} />
+                    </button>
 
-              {/* AI Image Generation Toggle Pill */}
-              <button
-                type="button"
-                className={`command-pill-btn image-pill ${imageMode ? "active" : ""}`}
-                onClick={() => setImageMode((prev) => !prev)}
-                title={imageMode ? "AI Image Generation Active (Pollinations / FLUX)" : "Generate AI Images (or type /imagine ...)"}
-              >
-                <ImageIcon size={13} className="command-pill-icon" />
-                <span>{t("image")}</span>
-              </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={isAgentActive}
+                      className={`composer-tools-item ${isAgentActive ? "active" : ""}`}
+                      onClick={() => {
+                        if (isAgentActive) {
+                          handleTurnOffAgent();
+                        } else {
+                          toggleAgentMode();
+                        }
+                        setIsToolsMenuOpen(false);
+                      }}
+                    >
+                      <span className="composer-tools-item-icon">
+                        <Code size={15} />
+                      </span>
+                      <span className="composer-tools-item-body">
+                        <span className="composer-tools-item-title">Agent Mode</span>
+                        <span className="composer-tools-item-desc">&lt;&gt; Multi-file code &amp; builder</span>
+                      </span>
+                      <span className={`tools-status-dot ${isAgentActive ? "on" : "off"}`} />
+                    </button>
 
-              {/* Live Web Toggle Pill */}
-              <button
-                type="button"
-                className={`command-pill-btn live-web-pill ${liveWebEnabled ? "active" : ""}`}
-                onClick={() => setLiveWebEnabled(prev => !prev)}
-                title={liveWebEnabled ? "Live Web & Grounding Active (2001–2026)" : "Live Web Search Disabled"}
-              >
-                <Globe size={13} className="command-pill-icon" />
-                <span>{t("liveWeb")}</span>
-                <span className={`live-web-dot ${liveWebEnabled ? "on" : "off"}`}></span>
-              </button>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={liveWebEnabled}
+                      className={`composer-tools-item ${liveWebEnabled ? "active" : ""}`}
+                      onClick={() => {
+                        setLiveWebEnabled((prev) => !prev);
+                        setIsToolsMenuOpen(false);
+                      }}
+                    >
+                      <span className="composer-tools-item-icon">
+                        <Globe size={15} />
+                      </span>
+                      <span className="composer-tools-item-body">
+                        <span className="composer-tools-item-title">Live Web Search</span>
+                        <span className="composer-tools-item-desc">Real-time grounding (2001–2026)</span>
+                      </span>
+                      <span className={`tools-status-dot ${liveWebEnabled ? "on" : "off"}`} />
+                    </button>
 
-              {/* Attach File Button */}
-              <button
-                type="button"
-                className={`command-pill-btn attach-pill ${selectedFile ? "has-file" : ""}`}
-                onClick={() => fileInputRef.current?.click()}
-                title="Upload PDF or image"
-                disabled={isLoading || isParsing || voiceStatus === "listening"}
-              >
-                <Paperclip size={13} />
-                <span>{selectedFile ? (selectedFile.name.length > 10 ? selectedFile.name.slice(0, 8) + "..." : selectedFile.name) : t("attach")}</span>
-              </button>
+                    <div className="composer-tools-divider" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="composer-tools-item"
+                      onClick={() => setVoiceLanguage((prev) => (prev === "en-US" ? "ta-IN" : "en-US"))}
+                      disabled={voiceStatus !== "idle"}
+                    >
+                      <span className="composer-tools-item-icon">
+                        <Mic size={15} />
+                      </span>
+                      <span className="composer-tools-item-body">
+                        <span className="composer-tools-item-title">Voice Language</span>
+                        <span className="composer-tools-item-desc">
+                          {voiceLanguage === "en-US" ? "English (en-US)" : "Tamil (தமிழ்)"}
+                        </span>
+                      </span>
+                      <span className={`tools-lang-badge ${voiceLanguage === "ta-IN" ? "tamil" : ""}`}>
+                        {voiceLanguage === "en-US" ? "EN" : "TA"}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  className={`composer-plus-btn ${isToolsMenuOpen ? "open" : ""}`}
+                  onClick={() => {
+                    setIsModelPickerOpen(false);
+                    setIsToolsMenuOpen((prev) => !prev);
+                  }}
+                  title="Tools & attachments"
+                  aria-label="Tools and attachments"
+                  aria-haspopup="menu"
+                  aria-expanded={isToolsMenuOpen}
+                  disabled={isLoading}
+                >
+                  <Plus size={17} />
+                </button>
+              </div>
+
+              {/* Custom Model Selector Pill Trigger */}
+              <div className="model-picker-wrap" ref={modelPickerRef}>
+                {isModelPickerOpen && (
+                  <ModelPickerPopover
+                    activeModelId={inputModel}
+                    onSelect={(selectedItem) => {
+                      const val = selectedItem.id;
+                      setInputModel(val);
+                      onChangeModel?.(val);
+                      if (val === "vexa-agent-pro") {
+                        setLiveWebEnabled(false);
+                        if (!effectiveAgentMode) {
+                          toggleAgentMode();
+                        }
+                      }
+                      setIsModelPickerOpen(false);
+                    }}
+                  />
+                )}
+
+                <button
+                  type="button"
+                  className={`command-pill-model model-picker-trigger ${isModelPickerOpen ? "open" : ""}`}
+                  onClick={() => {
+                    setIsToolsMenuOpen(false);
+                    setIsModelPickerOpen((prev) => !prev);
+                  }}
+                  title={`Select AI Model (${activeModelOption.label})`}
+                  disabled={isLoading}
+                  aria-label="Select AI Model"
+                  aria-haspopup="listbox"
+                  aria-expanded={isModelPickerOpen}
+                >
+                  <ProviderIcon modelId={activeModelOption.id} provider={activeModelOption.provider} size={17} />
+                  <span className="command-model-trigger-label">{activeModelOption.label}</span>
+                  <ChevronUp size={13} className={`model-picker-chevron ${isModelPickerOpen ? "open" : ""}`} />
+                </button>
+              </div>
             </div>
 
             <div className="command-actions-right">
-              {/* Language Toggle */}
-              <button
-                type="button"
-                className={`command-pill-btn lang-pill ${voiceLanguage === "ta-IN" ? "tamil" : ""}`}
-                onClick={() => setVoiceLanguage(prev => prev === "en-US" ? "ta-IN" : "en-US")}
-                title={`Voice Language: ${voiceLanguage === "en-US" ? "English" : "Tamil (தமிழ்)"}`}
-                disabled={voiceStatus !== "idle"}
-              >
-                <span>{voiceLanguage === "en-US" ? "EN" : "தமிழ்"}</span>
-              </button>
-
               {/* Microphone Button */}
               <button
                 type="button"
@@ -735,7 +881,7 @@ export default function ChatArea({
                 }
                 disabled={!isVoiceInputSupported || voiceStatus === "processing"}
               >
-                {voiceStatus === "listening" ? <MicOff size={15} /> : <Mic size={15} />}
+                {voiceStatus === "listening" ? <MicOff size={16} /> : <Mic size={16} />}
               </button>
 
               {/* Emerald Circular Send Button or ChatGPT-Style Voice Waveform Button */}
