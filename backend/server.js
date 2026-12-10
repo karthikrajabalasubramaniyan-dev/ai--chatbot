@@ -649,32 +649,49 @@ async function callOpenRouterCompletion({
   headers = null,
   providerLabel = "OpenRouter"
 }) {
-  const response = await fetch(apiUrl, {
-    method: "POST",
-    headers: headers || getOpenRouterHeaders(apiKey),
-    body: JSON.stringify({
-      model,
-      messages,
-      temperature,
-      max_tokens: maxTokens,
-      stream: false
-    }),
-    signal
-  });
+  const controller = signal ? null : new AbortController();
+  const timer = controller ? setTimeout(() => controller.abort(), 45000) : null;
+
+  let response;
+  try {
+    response = await fetch(apiUrl, {
+      method: "POST",
+      headers: headers || getOpenRouterHeaders(apiKey),
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature,
+        max_tokens: maxTokens,
+        stream: false
+      }),
+      signal: signal || controller?.signal
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => "");
-    throw new Error(`${providerLabel} HTTP ${response.status}: ${errorText}`);
+    const httpErr = new Error(`${providerLabel} HTTP ${response.status}: ${errorText}`);
+    httpErr.status = response.status;
+    httpErr.errorBody = errorText;
+    throw httpErr;
   }
 
   const data = await response.json();
   if (data?.error?.message) {
-    throw new Error(`${providerLabel} error: ${data.error.message}`);
+    const apiErr = new Error(`${providerLabel} error: ${data.error.message}`);
+    apiErr.status = response.status || 400;
+    apiErr.errorBody = JSON.stringify(data.error);
+    throw apiErr;
   }
 
   const content = data?.choices?.[0]?.message?.content;
   if (!content || !String(content).trim()) {
-    throw new Error(`${providerLabel} returned an empty response`);
+    const emptyErr = new Error(`${providerLabel} returned an empty response`);
+    emptyErr.status = response.status || 502;
+    emptyErr.errorBody = "Empty assistant content";
+    throw emptyErr;
   }
 
   return {
@@ -801,18 +818,25 @@ async function generateNvidiaResponse(apiKey, { message, history, liveSearch = t
   });
 
   const targetModel = resolveNvidiaModelId(modelId);
-  const result = await callOpenRouterCompletion({
-    apiKey,
-    model: targetModel,
-    messages,
-    temperature: agentMode ? 0.35 : 0.6,
-    maxTokens: isVoiceTurn ? 420 : (agentMode ? 2048 : 1024),
-    apiUrl: NVIDIA_API_URL,
-    headers: getNvidiaHeaders(apiKey),
-    providerLabel: "NVIDIA NIM"
-  });
+  try {
+    const result = await callOpenRouterCompletion({
+      apiKey,
+      model: targetModel,
+      messages,
+      temperature: agentMode ? 0.35 : 0.6,
+      maxTokens: isVoiceTurn ? 420 : (agentMode ? 2048 : 1024),
+      apiUrl: NVIDIA_API_URL,
+      headers: getNvidiaHeaders(apiKey),
+      providerLabel: "NVIDIA NIM"
+    });
 
-  return result.content;
+    return result.content;
+  } catch (nvidiaErr) {
+    const status = nvidiaErr?.status || 0;
+    const errorBody = sanitizeError(nvidiaErr?.errorBody || nvidiaErr?.message || "Unknown NVIDIA NIM error");
+    console.error("NVIDIA API failed:", status, errorBody);
+    throw nvidiaErr;
+  }
 }
 
 /**
@@ -1214,7 +1238,9 @@ async function generateClaudeResponse(apiKey, { message, history, attachment, cu
 async function executeAiGeneration(modelName, apiKey, payload) {
   const m = (modelName || "").toLowerCase();
   const hasImage = payload.attachment && payload.attachment.data && payload.attachment.mimeType?.startsWith("image/");
-  if (m === "openrouter-llama-70b") {
+  if (isNvidiaModelRequest(m)) {
+    return await generateNvidiaResponse(apiKey, { ...payload, modelId: m });
+  } else if (m === "openrouter-llama-70b") {
     return await generateOpenRouterResponse(apiKey, payload);
   } else if (m === "llama-3.3-70b-versatile" || m === "groq" || m === "groq-70b") {
     const settings = readSettings(payload.userId || "");
@@ -1240,8 +1266,6 @@ async function executeAiGeneration(modelName, apiKey, payload) {
       }
     }
     return await generateGroqResponse(groqKey, payload);
-  } else if (isNvidiaModelRequest(m)) {
-    return await generateNvidiaResponse(apiKey, { ...payload, modelId: m });
   } else if (m === "gemini") {
     return await generateGeminiResponse(apiKey, payload);
   } else if (m === "openai") {
@@ -1329,9 +1353,19 @@ async function handleChatRequest(req, res) {
     agentMode: isAgentActive
   };
 
-  // Determine priority order of models to attempt (requested model first, then any other configured live models)
+  // Determine priority order of models to attempt (NVIDIA first when explicitly selected, then fallbacks)
+  const isExplicitNvidia = isNvidiaModelRequest(activeModel);
+  let nvidiaFailureReason = null;
   const modelsToAttempt = [];
-  if (isLlama70bModelRequest(activeModel)) {
+
+  if (isExplicitNvidia) {
+    if (!isPlaceholder && apiKey) {
+      modelsToAttempt.push({ model: activeModel, key: apiKey });
+    } else {
+      nvidiaFailureReason = "Missing NVIDIA_API_KEY";
+      console.error("NVIDIA API failed:", 401, "NVIDIA_API_KEY is missing or placeholder.");
+    }
+  } else if (isLlama70bModelRequest(activeModel)) {
     const openRouterKey = resolveApiKey("openrouter", settings).trim();
     const groqKey = resolveApiKey("groq", settings).trim();
     if (!isPlaceholderKey(openRouterKey)) {
@@ -1375,16 +1409,31 @@ async function handleChatRequest(req, res) {
 
   for (const candidate of modelsToAttempt) {
     try {
-    const candidateReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
-    if (candidateReply && String(candidateReply).trim()) {
-      finalResponse = String(candidateReply);
-      usedModel = isNvidiaModelRequest(candidate.model)
-        ? resolveNvidiaModelId(candidate.model)
-        : (candidate.model || usedModel);
-      break;
-    }
+      const candidateReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
+      if (candidateReply && String(candidateReply).trim()) {
+        finalResponse = String(candidateReply);
+        if (isNvidiaModelRequest(candidate.model)) {
+          usedModel = resolveNvidiaModelId(candidate.model);
+        } else if (isExplicitNvidia) {
+          const fallbackName =
+            candidate.model === "groq"
+              ? "Groq Fallback"
+              : candidate.model === "gemini"
+                ? "Gemini Fallback"
+                : `${candidate.model} Fallback`;
+          usedModel = `${resolveNvidiaModelId(activeModel)} (NVIDIA Failed: ${nvidiaFailureReason || "Unavailable"} -> ${fallbackName})`;
+        } else {
+          usedModel = candidate.model || usedModel;
+        }
+        break;
+      }
     } catch (err) {
       lastAttemptError = err;
+      if (isNvidiaModelRequest(candidate.model)) {
+        nvidiaFailureReason = err?.status
+          ? String(err.status)
+          : sanitizeError(err?.message || "Error").slice(0, 60);
+      }
       console.warn(`Provider ${candidate.model} failed, attempting next fallback:`, sanitizeError(err.message));
     }
   }
@@ -1464,6 +1513,11 @@ async function handleGroqChatRequest(req, res) {
   }
 
   trackUserRequestContext(userId, session_id, { model: requestedModel || "groq", agentMode: isGroqAgentMode, endpoint: "/api/groq-chat" });
+
+  // Never silently route an explicitly requested NVIDIA NIM model through Groq
+  if (isNvidiaModelRequest(requestedModel)) {
+    return handleChatRequest(req, res);
+  }
 
   const savedPers = userId ? readPersonalization(userId) : {};
   const effectiveCustomInstructions =

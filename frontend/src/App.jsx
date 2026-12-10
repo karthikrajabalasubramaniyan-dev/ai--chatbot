@@ -878,13 +878,16 @@ export default function App() {
       const effectiveLiveWeb = (effectiveAgentMode || effectiveModel === "vexa-agent-pro")
         ? false
         : (liveWeb !== false);
+      const isNvidiaModel = /^(nvidia|meta\/|deepseek-ai\/|qwen\/)/i.test(effectiveModel);
       const isGroq =
-        effectiveModel === "groq" ||
-        effectiveModel === "groq-oss" ||
-        effectiveModel === "vexa-agent-pro" ||
-        effectiveModel === "hf" ||
-        effectiveModel === "huggingface";
-      const endpointPath = isGroq ? "/api/groq-chat" : "/api/v1/chat";
+        !isNvidiaModel && (
+          effectiveModel === "groq" ||
+          effectiveModel === "groq-oss" ||
+          effectiveModel === "vexa-agent-pro" ||
+          effectiveModel === "hf" ||
+          effectiveModel === "huggingface"
+        );
+      const endpointPath = isGroq ? "/api/groq-chat" : (isNvidiaModel ? "/api/chat" : "/api/v1/chat");
 
       let promptMessage = effectivePromptText;
       let payloadAttachment = null;

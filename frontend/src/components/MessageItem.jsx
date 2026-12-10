@@ -71,6 +71,7 @@ function preprocessMarkdown(content) {
 function formatModelLabel(model) {
   if (!model || typeof model !== "string") return null;
   const lower = model.toLowerCase();
+  if (lower.includes("nvidia failed")) return model;
   if (lower === "vexa-agent-pro") return "VEXA-Agent-Pro";
   if (lower.includes("nemotron")) return "NVIDIA Nemotron";
   if (lower.includes("deepseek-r1")) return "DeepSeek R1";
