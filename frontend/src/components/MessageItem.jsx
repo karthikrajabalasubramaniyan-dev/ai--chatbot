@@ -5,6 +5,7 @@ import { Copy, Check, Volume2, VolumeX, Globe, Download, FileCode, MonitorPlay, 
 import { playNeuralTTS, stopAudio, subscribeAudioState, getPreferredVoiceLang } from "../utils/audioService";
 import { extractProjectFiles } from "../utils/projectParser";
 import { isFileSystemAccessSupported } from "../utils/localFolderSync";
+import { getTranslation } from "../i18n/translations";
 
 // Preprocess markdown to ensure table blocks have proper newline boundaries, matching columns and blank lines
 function preprocessMarkdown(content) {
@@ -289,8 +290,10 @@ export default function MessageItem({
   onOpenBuilderCanvas,
   onWriteProjectFiles,
   onDownloadProjectZip,
-  linkedFolderHandle
+  linkedFolderHandle,
+  uiLanguage = "auto"
 }) {
+  const t = (key) => getTranslation(uiLanguage, key);
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
   const [isSpeakingThis, setIsSpeakingThis] = useState(false);
@@ -560,7 +563,7 @@ export default function MessageItem({
             title="Copy response"
           >
             {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? "Copied" : "Copy"}</span>
+            <span>{copied ? t("copied") : t("copy")}</span>
           </button>
 
           <button
@@ -570,7 +573,7 @@ export default function MessageItem({
             title={isSpeakingThis ? "Stop reading" : "Read aloud"}
           >
             {isSpeakingThis ? <VolumeX size={14} /> : <Volume2 size={14} />}
-            <span>{isSpeakingThis ? "Stop" : "Read"}</span>
+            <span>{isSpeakingThis ? t("stop") : t("read")}</span>
           </button>
 
           {formattedTime && <span className="message-hover-time">{formattedTime}</span>}

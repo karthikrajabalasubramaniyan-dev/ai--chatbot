@@ -10,6 +10,7 @@ import { API_BASE, fetchApi, parseChatApiResponse } from "./utils/apiConfig";
 import { detectAndExecuteAction, stripActionMarkers } from "./utils/actionExecutor";
 import { extractProjectFiles } from "./utils/projectParser";
 import { pickLocalProjectFolder, writeProjectFilesToFolder, downloadProjectZip } from "./utils/localFolderSync";
+import { resolveEffectiveUiLanguage } from "./i18n/translations";
 
 import Login from "./components/Login";
 import { onAuthStateChanged, signOut } from "firebase/auth";
@@ -92,6 +93,9 @@ export default function App() {
   const [currentConversationId, setCurrentConversationId] = useState(null);
   const [theme, setTheme] = useState(() =>
     localStorage.getItem("vexa-theme") === "light" ? "light" : "dark"
+  );
+  const [uiLanguage, setUiLanguage] = useState(() =>
+    localStorage.getItem("vexa-ui-lang") || "auto"
   );
   const [preferredLanguage, setPreferredLanguage] = useState("auto");
 
@@ -501,6 +505,13 @@ export default function App() {
       localStorage.setItem(getUserStorageKeys(verifiedUid).theme, normalizedTheme);
     }
   }, [theme, verifiedUid]);
+
+  // Persist interface display language in localStorage and update html lang attribute
+  useEffect(() => {
+    const langCode = uiLanguage || "auto";
+    localStorage.setItem("vexa-ui-lang", langCode);
+    document.documentElement.lang = resolveEffectiveUiLanguage(langCode);
+  }, [uiLanguage]);
 
   // Persist selected model, language, memory, gems, voice, sharedLinks per user uid
   useEffect(() => {
@@ -1296,6 +1307,7 @@ export default function App() {
           }
         }}
         onOpenSettings={handleOpenSettings}
+        uiLanguage={uiLanguage}
       />
 
       {/* Main Chat Panel scoped by active user uid */}
@@ -1323,6 +1335,7 @@ export default function App() {
         onShareConversation={handleCreateShareLink}
         isSharingChat={isSharingChat}
         shareToast={shareToast}
+        uiLanguage={uiLanguage}
       />
 
       {/* Side-by-Side VEXA Builder Live Preview & Local Folder Sync Canvas */}
@@ -1364,6 +1377,8 @@ export default function App() {
         user={activeUser}
         theme={theme}
         onChangeTheme={setTheme}
+        uiLanguage={uiLanguage}
+        onChangeUiLanguage={setUiLanguage}
         preferredLanguage={preferredLanguage}
         onChangePreferredLanguage={(lang) => {
           setPreferredLanguage(lang);

@@ -10,6 +10,7 @@ import ModelPickerPopover, { ProviderIcon, findModelOption } from "./ModelPicker
 import { stopAudio, subscribeAudioState, unlockAudioPlayback } from "../utils/audioService";
 import { downloadConversationMarkdown, exportConversationPdf } from "../utils/chatExport";
 import { API_BASE } from "../utils/apiConfig";
+import { getTranslation } from "../i18n/translations";
 
 export default function ChatArea({
   userId,
@@ -33,8 +34,10 @@ export default function ChatArea({
   linkedFolderHandle,
   onShareConversation,
   isSharingChat = false,
-  shareToast = ""
+  shareToast = "",
+  uiLanguage = "auto"
 }) {
+  const t = (key) => getTranslation(uiLanguage, key);
   const [input, setInput] = useState("");
   const [voiceStatus, setVoiceStatus] = useState("idle");
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -439,7 +442,7 @@ export default function ChatArea({
               >
                 {justShared ? <Check size={14} /> : <Share2 size={14} />}
                 <span className="header-action-label">
-                  {isSharingChat ? "Sharing..." : justShared ? "Copied" : "Share"}
+                  {isSharingChat ? "Sharing..." : justShared ? t("copied") : t("share")}
                 </span>
               </button>
 
@@ -452,7 +455,7 @@ export default function ChatArea({
                   aria-expanded={exportMenuOpen}
                 >
                   <Download size={14} />
-                  <span className="header-action-label">Export</span>
+                  <span className="header-action-label">{t("export")}</span>
                 </button>
 
                 {exportMenuOpen && (
@@ -467,7 +470,7 @@ export default function ChatArea({
                       }}
                     >
                       <FileText size={14} />
-                      <span>Download Markdown (.md)</span>
+                      <span>{t("downloadMarkdown")}</span>
                     </button>
                     <button
                       type="button"
@@ -479,7 +482,7 @@ export default function ChatArea({
                       }}
                     >
                       <Printer size={14} />
-                      <span>Save as PDF</span>
+                      <span>{t("saveAsPdf")}</span>
                     </button>
                   </div>
                 )}
@@ -507,11 +510,11 @@ export default function ChatArea({
             </div>
 
             <h1 className="welcome-title">
-              What would you like to explore today?
+              {t("welcomeTitle")}
             </h1>
 
             <p className="welcome-subtitle">
-              Supercharged by Groq & Gemini with 25-year knowledge grounding, voice intelligence, and multimodal vision.
+              {t("welcomeSubtitle")}
             </p>
           </div>
         ) : (
@@ -528,6 +531,7 @@ export default function ChatArea({
                 onWriteProjectFiles={onWriteProjectFiles}
                 onDownloadProjectZip={onDownloadProjectZip}
                 linkedFolderHandle={linkedFolderHandle}
+                uiLanguage={uiLanguage}
               />
             ))}
             {isLoading && <TypingIndicator />}
@@ -609,7 +613,7 @@ export default function ChatArea({
                     ? "Transcribing voice input..."
                     : imageMode
                       ? "Describe the image you want VEXA to generate..."
-                      : "Ask VEXA anything or type /imagine <prompt>..."
+                      : t("composerPlaceholder")
             }
             className={`command-textarea ${voiceStatus === "listening" ? "textarea-listening" : ""} ${voiceStatus === "processing" ? "textarea-processing" : ""}`}
             disabled={isLoading || voiceStatus === "processing" || isParsing}
@@ -664,7 +668,7 @@ export default function ChatArea({
                 }
               >
                 <Code size={13} className="command-pill-icon" />
-                <span>Agent</span>
+                <span>{t("agent")}</span>
               </button>
 
               {/* AI Image Generation Toggle Pill */}
@@ -675,7 +679,7 @@ export default function ChatArea({
                 title={imageMode ? "AI Image Generation Active (Pollinations / FLUX)" : "Generate AI Images (or type /imagine ...)"}
               >
                 <ImageIcon size={13} className="command-pill-icon" />
-                <span>Image</span>
+                <span>{t("image")}</span>
               </button>
 
               {/* Live Web Toggle Pill */}
@@ -686,7 +690,7 @@ export default function ChatArea({
                 title={liveWebEnabled ? "Live Web & Grounding Active (2001–2026)" : "Live Web Search Disabled"}
               >
                 <Globe size={13} className="command-pill-icon" />
-                <span>Live Web</span>
+                <span>{t("liveWeb")}</span>
                 <span className={`live-web-dot ${liveWebEnabled ? "on" : "off"}`}></span>
               </button>
 
@@ -699,7 +703,7 @@ export default function ChatArea({
                 disabled={isLoading || isParsing || voiceStatus === "listening"}
               >
                 <Paperclip size={13} />
-                <span>{selectedFile ? (selectedFile.name.length > 10 ? selectedFile.name.slice(0, 8) + "..." : selectedFile.name) : "Attach"}</span>
+                <span>{selectedFile ? (selectedFile.name.length > 10 ? selectedFile.name.slice(0, 8) + "..." : selectedFile.name) : t("attach")}</span>
               </button>
             </div>
 
@@ -777,7 +781,7 @@ export default function ChatArea({
           </p>
         ) : (
           <p className="input-disclaimer">
-            VEXA can make mistakes. Verify important code &amp; info.
+            {t("disclaimer")}
           </p>
         )}
       </footer>

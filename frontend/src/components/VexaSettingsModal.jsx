@@ -4,6 +4,7 @@ import {
   Check, Plus, Trash2, Download, Upload, Link2, LogOut,
   Gem, Copy, ExternalLink, Moon, Sun
 } from "lucide-react";
+import { SUPPORTED_UI_LANGUAGES, getTranslation } from "../i18n/translations";
 
 export const DEFAULT_VEXA_GEMS = [
   {
@@ -33,11 +34,11 @@ export const DEFAULT_VEXA_GEMS = [
 ];
 
 const TABS = [
-  { id: "general", label: "General", icon: Sliders },
-  { id: "personalization", label: "Personalization", icon: Sparkles },
-  { id: "speech", label: "Speech & Voice", icon: Volume2 },
-  { id: "data", label: "Data Controls", icon: Database },
-  { id: "account", label: "Account & Security", icon: ShieldCheck }
+  { id: "general", labelKey: "general", label: "General", icon: Sliders },
+  { id: "personalization", labelKey: "personalization", label: "Personalization", icon: Sparkles },
+  { id: "speech", labelKey: "speechVoice", label: "Speech & Voice", icon: Volume2 },
+  { id: "data", labelKey: "dataControls", label: "Data Controls", icon: Database },
+  { id: "account", labelKey: "accountSecurity", label: "Account & Security", icon: ShieldCheck }
 ];
 
 function getTodayDateKey() {
@@ -60,6 +61,8 @@ export default function VexaSettingsModal({
   user,
   theme,
   onChangeTheme,
+  uiLanguage = "auto",
+  onChangeUiLanguage,
   preferredLanguage,
   onChangePreferredLanguage,
   selectedModel,
@@ -124,6 +127,7 @@ export default function VexaSettingsModal({
 
   if (!isOpen) return null;
 
+  const t = (key) => getTranslation(uiLanguage, key);
   const allGems = [
     ...DEFAULT_VEXA_GEMS,
     ...(gemsState?.customGems || [])
@@ -236,7 +240,7 @@ export default function VexaSettingsModal({
         {/* Left Navigation Rail */}
         <aside className="vexa-settings-rail">
           <div className="vexa-settings-rail-header">
-            <span className="vexa-settings-rail-title">Settings</span>
+            <span className="vexa-settings-rail-title">{t("settings")}</span>
             <button
               type="button"
               className="vexa-settings-close mobile-rail-close"
@@ -259,7 +263,7 @@ export default function VexaSettingsModal({
                   onClick={() => setActiveTab(tab.id)}
                 >
                   <Icon size={16} />
-                  <span>{tab.label}</span>
+                  <span>{t(tab.labelKey)}</span>
                 </button>
               );
             })}
@@ -269,7 +273,7 @@ export default function VexaSettingsModal({
         {/* Right Content Pane */}
         <section className="vexa-settings-content">
           <header className="vexa-settings-content-header">
-            <h3>{TABS.find((t) => t.id === activeTab)?.label}</h3>
+            <h3>{t(TABS.find((tab) => tab.id === activeTab)?.labelKey || "general")}</h3>
             <button
               type="button"
               className="vexa-settings-close desktop-rail-close"
@@ -287,13 +291,13 @@ export default function VexaSettingsModal({
                 <div className="vexa-setting-row">
                   <div className="vexa-setting-info">
                     <span className="vexa-setting-label">
-                      Appearance Theme
+                      {t("appearanceTheme")}
                     </span>
                     <p className="vexa-setting-desc">
-                      Choose ChatGPT-style Dark or Light appearance.
+                      {t("appearanceDesc")}
                     </p>
                   </div>
-                  <div className="vexa-theme-toggle-group" role="group" aria-label="Appearance Theme">
+                  <div className="vexa-theme-toggle-group" role="group" aria-label={t("appearanceTheme")}>
                     <button
                       type="button"
                       className={`vexa-theme-pill ${theme !== "light" ? "active" : ""}`}
@@ -301,7 +305,7 @@ export default function VexaSettingsModal({
                       aria-pressed={theme !== "light"}
                     >
                       <Moon size={15} />
-                      <span>Dark</span>
+                      <span>{t("dark")}</span>
                     </button>
                     <button
                       type="button"
@@ -310,7 +314,7 @@ export default function VexaSettingsModal({
                       aria-pressed={theme === "light"}
                     >
                       <Sun size={15} />
-                      <span>Light</span>
+                      <span>{t("light")}</span>
                     </button>
                   </div>
                 </div>
@@ -319,11 +323,36 @@ export default function VexaSettingsModal({
 
                 <div className="vexa-setting-row">
                   <div className="vexa-setting-info">
-                    <label htmlFor="vexa-lang-select" className="vexa-setting-label">
-                      Preferred Response Language
+                    <label htmlFor="vexa-ui-lang-select" className="vexa-setting-label">
+                      {t("language")}
                     </label>
                     <p className="vexa-setting-desc">
-                      Controls default dialect and language instructions sent with prompts.
+                      {t("languageDesc")}
+                    </p>
+                  </div>
+                  <select
+                    id="vexa-ui-lang-select"
+                    value={uiLanguage}
+                    onChange={(e) => onChangeUiLanguage?.(e.target.value)}
+                    className="vexa-setting-select"
+                  >
+                    {SUPPORTED_UI_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code}>
+                        {lang.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="vexa-setting-divider" />
+
+                <div className="vexa-setting-row">
+                  <div className="vexa-setting-info">
+                    <label htmlFor="vexa-lang-select" className="vexa-setting-label">
+                      {t("preferredResponseLanguage")}
+                    </label>
+                    <p className="vexa-setting-desc">
+                      {t("preferredResponseLangDesc")}
                     </p>
                   </div>
                   <select
@@ -343,10 +372,10 @@ export default function VexaSettingsModal({
                 <div className="vexa-setting-row">
                   <div className="vexa-setting-info">
                     <label htmlFor="vexa-model-select" className="vexa-setting-label">
-                      Default AI Model
+                      {t("defaultAiModel")}
                     </label>
                     <p className="vexa-setting-desc">
-                      Server-managed inference powered by VEXA backend master keys.
+                      {t("defaultAiModelDesc")}
                     </p>
                   </div>
                   <select

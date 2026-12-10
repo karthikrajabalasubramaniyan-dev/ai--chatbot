@@ -5,6 +5,7 @@ import {
   Code2, Bookmark, ChevronRight, LogOut, Lightbulb, Gem,
   Activity, Sliders, ChevronUp
 } from "lucide-react";
+import { getTranslation } from "../i18n/translations";
 
 const WORKSPACES = [
   {
@@ -92,8 +93,10 @@ export default function Sidebar({
   activeWorkspace = "general",
   onSelectWorkspace,
   onSelectPromptTemplate,
-  onOpenSettings
+  onOpenSettings,
+  uiLanguage = "auto"
 }) {
+  const t = (key) => getTranslation(uiLanguage, key);
   const [editingId, setEditingId] = useState(null);
   const [editTitle, setEditTitle] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -256,7 +259,7 @@ export default function Sidebar({
         <div className="sidebar-header">
           <button className="new-chat-btn" onClick={onNewChat}>
             <Plus size={16} />
-            <span>New Chat</span>
+            <span>{t("newChat")}</span>
           </button>
           
           <button className="toggle-sidebar-btn desktop-close-btn" onClick={onClose} title="Close sidebar">
@@ -274,7 +277,7 @@ export default function Sidebar({
             <Search size={14} className="search-icon" />
             <input
               type="text"
-              placeholder="Search conversations..."
+              placeholder={t("searchChats")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="search-input"
@@ -437,7 +440,7 @@ export default function Sidebar({
                 }}
               >
                 <Sparkles size={15} className="quick-menu-icon cyan" />
-                <span>Personalization</span>
+                <span>{t("personalization")}</span>
               </button>
 
               <button
@@ -461,7 +464,7 @@ export default function Sidebar({
                 }}
               >
                 <Sliders size={15} className="quick-menu-icon" />
-                <span>Settings</span>
+                <span>{t("settings")}</span>
               </button>
 
               <div className="quick-menu-divider" />
