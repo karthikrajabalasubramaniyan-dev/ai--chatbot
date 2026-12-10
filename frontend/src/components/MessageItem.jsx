@@ -72,6 +72,10 @@ function formatModelLabel(model) {
   if (!model || typeof model !== "string") return null;
   const lower = model.toLowerCase();
   if (lower === "vexa-agent-pro") return "VEXA-Agent-Pro";
+  if (lower.includes("nemotron")) return "NVIDIA Nemotron";
+  if (lower.includes("deepseek-r1")) return "DeepSeek R1";
+  if (lower.includes("qwen2.5-coder")) return "Qwen 2.5 Coder";
+  if (lower.includes("meta/llama-3.3-70b")) return "Llama 3.3 70B (NVIDIA)";
   if (lower.includes("llama-3.3-70b") || lower === "groq") return "Groq 70B";
   if (lower.includes("gpt-oss-20b") || lower === "groq-oss") return "Groq GPT-OSS 20B";
   if (lower.includes("gpt-oss-120b")) return "Groq GPT-OSS 120B";

@@ -77,6 +77,15 @@ export default function ChatArea({
     switch (model) {
       case "vexa-agent-pro":
         return "VEXA-Agent-Pro (Coding & Actions)";
+      case "nvidia/llama-3.3-nemotron-super-49b-v1":
+      case "nvidia":
+        return "NVIDIA Nemotron 49B";
+      case "deepseek-ai/deepseek-r1":
+        return "DeepSeek R1 (NVIDIA)";
+      case "meta/llama-3.3-70b-instruct":
+        return "Llama 3.3 70B (NVIDIA)";
+      case "qwen/qwen2.5-coder-32b-instruct":
+        return "Qwen 2.5 Coder 32B (NVIDIA)";
       case "groq":
         return "Groq Llama 3.3 70B";
       case "groq-oss":
@@ -635,6 +644,10 @@ export default function ChatArea({
                   <option value="groq">Groq 70B</option>
                   <option value="groq-oss">Groq GPT-OSS 20B</option>
                   <option value="vexa-agent-pro">VEXA-Agent-Pro (Coding &amp; Actions)</option>
+                  <option value="nvidia/llama-3.3-nemotron-super-49b-v1">NVIDIA Nemotron 49B</option>
+                  <option value="deepseek-ai/deepseek-r1">DeepSeek R1 (NVIDIA)</option>
+                  <option value="meta/llama-3.3-70b-instruct">Llama 3.3 70B (NVIDIA)</option>
+                  <option value="qwen/qwen2.5-coder-32b-instruct">Qwen 2.5 Coder (NVIDIA)</option>
                   <option value="gemini">Gemini</option>
                   <option value="openai">OpenAI</option>
                   <option value="claude">Claude</option>

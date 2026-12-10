@@ -154,6 +154,8 @@ function resolveApiKey(model, settings = null) {
     return currentSettings.apiKeys.groq || process.env.GROQ_API_KEY || "";
   } else if (m === "openrouter") {
     return currentSettings.apiKeys?.openrouter || process.env.OPENROUTER_API_KEY || "";
+  } else if (m === "nvidia" || isNvidiaModelRequest(m)) {
+    return currentSettings.apiKeys?.nvidia || process.env.NVIDIA_API_KEY || "";
   } else if (m === "openai") {
     return currentSettings.apiKeys.openai || process.env.OPENAI_API_KEY || "";
   } else if (m === "claude" || m === "anthropic") {
@@ -171,6 +173,7 @@ function isPlaceholderKey(key) {
     trimmed === "your_google_api_key_here" ||
     trimmed === "your_groq_api_key_here" ||
     trimmed === "your_openrouter_api_key_here" ||
+    trimmed === "your_nvidia_api_key_here" ||
     trimmed === "your_openai_api_key_here" ||
     trimmed === "your_claude_api_key_here" ||
     trimmed === "your_anthropic_api_key_here"
@@ -194,6 +197,7 @@ app.get(["/api/health", "/api/v1/health"], (req, res) => {
   const geminiKey = resolveApiKey("gemini", settings);
   const groqKey = resolveApiKey("groq", settings);
   const openRouterKey = resolveApiKey("openrouter", settings);
+  const nvidiaKey = resolveApiKey("nvidia", settings);
   const openaiKey = resolveApiKey("openai", settings);
   const claudeKey = resolveApiKey("claude", settings);
 
@@ -201,6 +205,7 @@ app.get(["/api/health", "/api/v1/health"], (req, res) => {
     !isPlaceholderKey(geminiKey) ||
     !isPlaceholderKey(groqKey) ||
     !isPlaceholderKey(openRouterKey) ||
+    !isPlaceholderKey(nvidiaKey) ||
     !isPlaceholderKey(openaiKey) ||
     !isPlaceholderKey(claudeKey)
   );
@@ -570,6 +575,52 @@ async function fetchLiveSearchContext(query) {
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 const OPENROUTER_LLAMA_70B_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
 
+const NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
+const NVIDIA_DEFAULT_MODEL = "nvidia/llama-3.3-nemotron-super-49b-v1";
+const NVIDIA_MODEL_ALIASES = {
+  "nvidia": "nvidia/llama-3.3-nemotron-super-49b-v1",
+  "nvidia-nemotron": "nvidia/llama-3.3-nemotron-super-49b-v1",
+  "nemotron": "nvidia/llama-3.3-nemotron-super-49b-v1",
+  "nvidia/llama-3.3-nemotron-super-49b-v1": "nvidia/llama-3.3-nemotron-super-49b-v1",
+  "meta/llama-3.3-70b-instruct": "meta/llama-3.3-70b-instruct",
+  "nvidia-llama-70b": "meta/llama-3.3-70b-instruct",
+  "deepseek-ai/deepseek-r1": "deepseek-ai/deepseek-r1",
+  "deepseek-r1": "deepseek-ai/deepseek-r1",
+  "nvidia-deepseek-r1": "deepseek-ai/deepseek-r1",
+  "qwen/qwen2.5-coder-32b-instruct": "qwen/qwen2.5-coder-32b-instruct",
+  "nvidia-qwen-coder": "qwen/qwen2.5-coder-32b-instruct",
+  "qwen2.5-coder-32b": "qwen/qwen2.5-coder-32b-instruct"
+};
+
+function isNvidiaModelRequest(modelName) {
+  const m = String(modelName || "").trim().toLowerCase();
+  if (!m) return false;
+  return Boolean(
+    NVIDIA_MODEL_ALIASES[m] ||
+    m.startsWith("nvidia/") ||
+    m.startsWith("meta/") ||
+    m.startsWith("deepseek-ai/") ||
+    m.startsWith("qwen/qwen2.5-coder")
+  );
+}
+
+function resolveNvidiaModelId(modelName) {
+  const raw = String(modelName || "").trim();
+  const lower = raw.toLowerCase();
+  if (NVIDIA_MODEL_ALIASES[lower]) return NVIDIA_MODEL_ALIASES[lower];
+  if (raw && (lower.startsWith("nvidia/") || lower.startsWith("meta/") || lower.startsWith("deepseek-ai/") || lower.startsWith("qwen/"))) {
+    return raw;
+  }
+  return NVIDIA_DEFAULT_MODEL;
+}
+
+function getNvidiaHeaders(apiKey) {
+  return {
+    "Authorization": `Bearer ${apiKey}`,
+    "Content-Type": "application/json"
+  };
+}
+
 function isLlama70bModelRequest(modelName) {
   const m = String(modelName || "").trim().toLowerCase();
   return m === "llama-3.3-70b-versatile" || m === "groq" || m === "groq-70b";
@@ -585,7 +636,7 @@ function getOpenRouterHeaders(apiKey) {
 }
 
 /**
- * Calls OpenRouter non-streaming chat completions endpoint and returns assistant content.
+ * Calls an OpenAI-compatible non-streaming chat completions endpoint (OpenRouter, NVIDIA NIM, etc.).
  */
 async function callOpenRouterCompletion({
   apiKey,
@@ -593,11 +644,14 @@ async function callOpenRouterCompletion({
   messages,
   temperature = 0.7,
   maxTokens = 1024,
-  signal
+  signal,
+  apiUrl = OPENROUTER_API_URL,
+  headers = null,
+  providerLabel = "OpenRouter"
 }) {
-  const response = await fetch(OPENROUTER_API_URL, {
+  const response = await fetch(apiUrl, {
     method: "POST",
-    headers: getOpenRouterHeaders(apiKey),
+    headers: headers || getOpenRouterHeaders(apiKey),
     body: JSON.stringify({
       model,
       messages,
@@ -610,17 +664,17 @@ async function callOpenRouterCompletion({
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => "");
-    throw new Error(`OpenRouter HTTP ${response.status}: ${errorText}`);
+    throw new Error(`${providerLabel} HTTP ${response.status}: ${errorText}`);
   }
 
   const data = await response.json();
   if (data?.error?.message) {
-    throw new Error(`OpenRouter error: ${data.error.message}`);
+    throw new Error(`${providerLabel} error: ${data.error.message}`);
   }
 
   const content = data?.choices?.[0]?.message?.content;
   if (!content || !String(content).trim()) {
-    throw new Error("OpenRouter returned an empty response");
+    throw new Error(`${providerLabel} returned an empty response`);
   }
 
   return {
@@ -630,7 +684,7 @@ async function callOpenRouterCompletion({
 }
 
 /**
- * Streams SSE tokens from OpenRouter chat completions and invokes onToken for each delta.
+ * Streams SSE tokens from an OpenAI-compatible chat completions endpoint and invokes onToken.
  */
 async function streamOpenRouterCompletion({
   apiKey,
@@ -640,11 +694,14 @@ async function streamOpenRouterCompletion({
   maxTokens = 1024,
   signal,
   onToken,
-  isCancelled
+  isCancelled,
+  apiUrl = OPENROUTER_API_URL,
+  headers = null,
+  providerLabel = "OpenRouter"
 }) {
-  const upstreamRes = await fetch(OPENROUTER_API_URL, {
+  const upstreamRes = await fetch(apiUrl, {
     method: "POST",
-    headers: getOpenRouterHeaders(apiKey),
+    headers: headers || getOpenRouterHeaders(apiKey),
     body: JSON.stringify({
       model,
       messages,
@@ -657,7 +714,7 @@ async function streamOpenRouterCompletion({
 
   if (!upstreamRes.ok || !upstreamRes.body) {
     const errBody = await upstreamRes.text().catch(() => "");
-    throw new Error(`OpenRouter HTTP ${upstreamRes.status}: ${errBody}`);
+    throw new Error(`${providerLabel} HTTP ${upstreamRes.status}: ${errBody}`);
   }
 
   const reader = upstreamRes.body.getReader();
@@ -688,7 +745,7 @@ async function streamOpenRouterCompletion({
 
       if (parsed?.error?.message) {
         if (!fullText.trim()) {
-          throw new Error(`OpenRouter stream error: ${parsed.error.message}`);
+          throw new Error(`${providerLabel} stream error: ${parsed.error.message}`);
         }
         break;
       }
@@ -702,10 +759,60 @@ async function streamOpenRouterCompletion({
   }
 
   if (!fullText.trim()) {
-    throw new Error("OpenRouter stream yielded no content");
+    throw new Error(`${providerLabel} stream yielded no content`);
   }
 
   return { fullText, model };
+}
+
+/**
+ * Formats chat context and calls NVIDIA NIM (`integrate.api.nvidia.com/v1/chat/completions`).
+ */
+async function generateNvidiaResponse(apiKey, { message, history, liveSearch = true, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false, agentMode = false, modelId }) {
+  let searchContext = "";
+  if (liveSearch) {
+    try { searchContext = await fetchLiveSearchContext(message); } catch (_) { }
+  }
+
+  const messages = [
+    {
+      role: "system",
+      content: buildKnowledgeSystemPrompt(
+        "VEXA, an advanced AI intelligence assistant powered by NVIDIA NIM and created by Karthik Raja",
+        { customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn, agentMode }
+      )
+    }
+  ];
+
+  if (history && Array.isArray(history)) {
+    history.forEach(item => {
+      if (item && item.content) {
+        messages.push({
+          role: item.role === "assistant" ? "assistant" : "user",
+          content: item.content
+        });
+      }
+    });
+  }
+
+  messages.push({
+    role: "user",
+    content: searchContext ? `${message}${searchContext}` : message
+  });
+
+  const targetModel = resolveNvidiaModelId(modelId);
+  const result = await callOpenRouterCompletion({
+    apiKey,
+    model: targetModel,
+    messages,
+    temperature: agentMode ? 0.35 : 0.6,
+    maxTokens: isVoiceTurn ? 420 : (agentMode ? 2048 : 1024),
+    apiUrl: NVIDIA_API_URL,
+    headers: getNvidiaHeaders(apiKey),
+    providerLabel: "NVIDIA NIM"
+  });
+
+  return result.content;
 }
 
 /**
@@ -1133,6 +1240,8 @@ async function executeAiGeneration(modelName, apiKey, payload) {
       }
     }
     return await generateGroqResponse(groqKey, payload);
+  } else if (isNvidiaModelRequest(m)) {
+    return await generateNvidiaResponse(apiKey, { ...payload, modelId: m });
   } else if (m === "gemini") {
     return await generateGeminiResponse(apiKey, payload);
   } else if (m === "openai") {
@@ -1266,12 +1375,14 @@ async function handleChatRequest(req, res) {
 
   for (const candidate of modelsToAttempt) {
     try {
-      const candidateReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
-      if (candidateReply && String(candidateReply).trim()) {
-        finalResponse = String(candidateReply);
-        usedModel = candidate.model || usedModel;
-        break;
-      }
+    const candidateReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
+    if (candidateReply && String(candidateReply).trim()) {
+      finalResponse = String(candidateReply);
+      usedModel = isNvidiaModelRequest(candidate.model)
+        ? resolveNvidiaModelId(candidate.model)
+        : (candidate.model || usedModel);
+      break;
+    }
     } catch (err) {
       lastAttemptError = err;
       console.warn(`Provider ${candidate.model} failed, attempting next fallback:`, sanitizeError(err.message));
@@ -1936,6 +2047,10 @@ app.get(["/v1/models", "/api/v1/models"], (req, res) => {
     data: [
       { id: "vexa-agent-pro", object: "model", owned_by: "vexa" },
       { id: "llama-3.3-70b-versatile", object: "model", owned_by: "groq" },
+      { id: "nvidia/llama-3.3-nemotron-super-49b-v1", object: "model", owned_by: "nvidia" },
+      { id: "meta/llama-3.3-70b-instruct", object: "model", owned_by: "nvidia" },
+      { id: "deepseek-ai/deepseek-r1", object: "model", owned_by: "nvidia" },
+      { id: "qwen/qwen2.5-coder-32b-instruct", object: "model", owned_by: "nvidia" },
       { id: "openai/gpt-oss-20b", object: "model", owned_by: "groq" },
       { id: "openai/gpt-oss-120b", object: "model", owned_by: "groq" },
       { id: "gemini-2.5-flash", object: "model", owned_by: "google" }
@@ -1975,13 +2090,16 @@ async function handleOpenAiCompatibleCompletions(req, res) {
       (m) => m?.role === "system" && typeof m.content === "string" && m.content.length > 0
     );
 
-  // Use server GROQ_API_KEY / OPENROUTER_API_KEY (or bearer token if supplied)
+  // Use server GROQ_API_KEY / OPENROUTER_API_KEY / NVIDIA_API_KEY (or bearer token if supplied)
   const groqKey =
     (bearerToken.startsWith("gsk_") ? bearerToken : "") ||
     resolveApiKey("groq", settings).trim();
   const openRouterKey =
     (bearerToken.startsWith("sk-or-") ? bearerToken : "") ||
     resolveApiKey("openrouter", settings).trim();
+  const nvidiaKey =
+    (bearerToken.startsWith("nvapi-") ? bearerToken : "") ||
+    resolveApiKey("nvidia", settings).trim();
 
   const normalizedMessages = rawMessages
     .filter((m) => m && m.role && m.content !== undefined && m.content !== null)
@@ -2016,6 +2134,8 @@ async function handleOpenAiCompatibleCompletions(req, res) {
 
   const reqModelLower = String(requestedModel || "").trim().toLowerCase();
   const isLlama70bRequested = isLlama70bModelRequest(reqModelLower);
+  const isNvidiaRequested = isNvidiaModelRequest(reqModelLower);
+  const resolvedNvidiaModel = isNvidiaRequested ? resolveNvidiaModelId(requestedModel) : null;
 
   let primaryModel = "openai/gpt-oss-120b";
   if (reqModelLower === "groq-oss" || reqModelLower === "openai/gpt-oss-20b") {
@@ -2025,6 +2145,7 @@ async function handleOpenAiCompatibleCompletions(req, res) {
   } else if (
     requestedModel &&
     !isLlama70bRequested &&
+    !isNvidiaRequested &&
     reqModelLower !== "vexa-agent-pro" &&
     !reqModelLower.startsWith("gpt-4") &&
     !reqModelLower.startsWith("gemini")
@@ -2091,12 +2212,46 @@ async function handleOpenAiCompatibleCompletions(req, res) {
 
     try {
       let emittedAny = false;
-      let usedModel = isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)
-        ? OPENROUTER_LLAMA_70B_MODEL
-        : primaryModel;
+      let usedModel = isNvidiaRequested && nvidiaKey && !isPlaceholderKey(nvidiaKey)
+        ? resolvedNvidiaModel
+        : isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)
+          ? OPENROUTER_LLAMA_70B_MODEL
+          : primaryModel;
+
+      // Primary route when NVIDIA NIM model is requested: SSE streaming
+      if (isNvidiaRequested && nvidiaKey && !isPlaceholderKey(nvidiaKey)) {
+        try {
+          let roleChunkSent = false;
+          const nvStream = await streamOpenRouterCompletion({
+            apiKey: nvidiaKey,
+            model: resolvedNvidiaModel,
+            messages: normalizedMessages,
+            temperature: resolvedTemp,
+            maxTokens: resolvedMaxTokens,
+            signal: upstreamAbort.signal,
+            apiUrl: NVIDIA_API_URL,
+            headers: getNvidiaHeaders(nvidiaKey),
+            providerLabel: "NVIDIA NIM",
+            isCancelled: () => clientClosed,
+            onToken: (contentDelta) => {
+              if (!roleChunkSent) {
+                roleChunkSent = true;
+                writeChunk({ role: "assistant" }, null, resolvedNvidiaModel);
+              }
+              emittedAny = true;
+              writeChunk({ content: contentDelta }, null, resolvedNvidiaModel);
+            }
+          });
+          usedModel = nvStream.model;
+        } catch (nvErr) {
+          if (!clientClosed && nvErr?.name !== "AbortError") {
+            console.warn(`/v1/chat/completions NVIDIA NIM stream failed (${resolvedNvidiaModel}), falling back to Groq/Gemini:`, sanitizeError(nvErr?.message || ""));
+          }
+        }
+      }
 
       // Primary route for llama-3.3-70b-versatile: OpenRouter SSE streaming
-      if (isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)) {
+      if (!clientClosed && !emittedAny && isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)) {
         try {
           let roleChunkSent = false;
           const orStream = await streamOpenRouterCompletion({
@@ -2222,8 +2377,29 @@ async function handleOpenAiCompatibleCompletions(req, res) {
   let usedModel = primaryModel;
   let lastError = null;
 
+  // Primary route when NVIDIA NIM model is requested: non-streaming JSON
+  if (isNvidiaRequested && nvidiaKey && !isPlaceholderKey(nvidiaKey)) {
+    try {
+      const nvResult = await callOpenRouterCompletion({
+        apiKey: nvidiaKey,
+        model: resolvedNvidiaModel,
+        messages: normalizedMessages,
+        temperature: resolvedTemp,
+        maxTokens: resolvedMaxTokens,
+        apiUrl: NVIDIA_API_URL,
+        headers: getNvidiaHeaders(nvidiaKey),
+        providerLabel: "NVIDIA NIM"
+      });
+      replyContent = nvResult.content;
+      usedModel = nvResult.model || resolvedNvidiaModel;
+    } catch (nvErr) {
+      lastError = nvErr?.message || "NVIDIA NIM error";
+      console.warn(`/v1/chat/completions NVIDIA NIM failed (${resolvedNvidiaModel}), falling back to Groq/Gemini:`, sanitizeError(lastError));
+    }
+  }
+
   // Primary route for llama-3.3-70b-versatile: OpenRouter non-streaming JSON
-  if (isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)) {
+  if (!replyContent && isLlama70bRequested && openRouterKey && !isPlaceholderKey(openRouterKey)) {
     try {
       const orResult = await callOpenRouterCompletion({
         apiKey: openRouterKey,
