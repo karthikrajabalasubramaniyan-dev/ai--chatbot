@@ -487,7 +487,12 @@ export default function Sidebar({
               </button>
             )}
 
-            <button className="footer-icon-btn theme-toggle-btn" onClick={onToggleTheme} title={theme === "light" ? "Switch to Obsidian Dark" : "Quick Theme Toggle"}>
+            <button
+              className="footer-icon-btn theme-toggle-btn"
+              onClick={onToggleTheme}
+              title={theme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
+              aria-label={theme === "light" ? "Switch to Dark theme" : "Switch to Light theme"}
+            >
               {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
             </button>
           </div>

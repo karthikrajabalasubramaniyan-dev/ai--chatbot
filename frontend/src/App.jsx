@@ -90,7 +90,9 @@ export default function App() {
   const [conversations, setConversations] = useState([]);
   const [pinnedIds, setPinnedIds] = useState([]);
   const [currentConversationId, setCurrentConversationId] = useState(null);
-  const [theme, setTheme] = useState("obsidian-emerald");
+  const [theme, setTheme] = useState(() =>
+    localStorage.getItem("vexa-theme") === "light" ? "light" : "dark"
+  );
   const [preferredLanguage, setPreferredLanguage] = useState("auto");
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -140,7 +142,7 @@ export default function App() {
     setPinnedIds([]);
     setCurrentConversationId(null);
     setSelectedModel("groq");
-    setTheme("obsidian-emerald");
+    setTheme(localStorage.getItem("vexa-theme") === "light" ? "light" : "dark");
     setPreferredLanguage("auto");
     setActiveWorkspace("general");
     setExternalPrompt(null);
@@ -301,10 +303,9 @@ export default function App() {
 
     const keys = getUserStorageKeys(verifiedUid);
 
-    // 1. Hydrate immediately from this user's own uid-scoped localStorage
-    const savedTheme = localStorage.getItem(keys.theme);
-    const validThemes = ["obsidian-emerald", "oled-black", "slate-dark", "light"];
-    setTheme(validThemes.includes(savedTheme) ? savedTheme : "obsidian-emerald");
+    // 1. Hydrate immediately from vexa-theme or this user's own uid-scoped localStorage
+    const savedTheme = localStorage.getItem("vexa-theme") || localStorage.getItem(keys.theme);
+    setTheme(savedTheme === "light" ? "light" : "dark");
 
     const savedLang = localStorage.getItem(keys.lang);
     setPreferredLanguage(savedLang || "auto");
@@ -489,18 +490,15 @@ export default function App() {
     }
   }, [currentConversationId, verifiedUid]);
 
-  // Apply appearance theme classes & persist per user uid
+  // Apply appearance theme (`dark` | `light`) via data-theme and persist in vexa-theme
   useEffect(() => {
-    document.body.classList.remove("light-mode", "theme-oled-black", "theme-slate-dark");
-    if (theme === "light") {
-      document.body.classList.add("light-mode");
-    } else if (theme === "oled-black") {
-      document.body.classList.add("theme-oled-black");
-    } else if (theme === "slate-dark") {
-      document.body.classList.add("theme-slate-dark");
-    }
+    const normalizedTheme = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", normalizedTheme);
+    document.body.classList.remove("theme-oled-black", "theme-slate-dark");
+    document.body.classList.toggle("light-mode", normalizedTheme === "light");
+    localStorage.setItem("vexa-theme", normalizedTheme);
     if (verifiedUid && hydratedUidRef.current === verifiedUid) {
-      localStorage.setItem(getUserStorageKeys(verifiedUid).theme, theme);
+      localStorage.setItem(getUserStorageKeys(verifiedUid).theme, normalizedTheme);
     }
   }, [theme, verifiedUid]);
 
@@ -1279,13 +1277,7 @@ export default function App() {
         onLogout={handleLogout}
         theme={theme}
         onToggleTheme={() =>
-          setTheme((prev) =>
-            prev === "obsidian-emerald"
-              ? "oled-black"
-              : prev === "oled-black"
-                ? "slate-dark"
-                : "obsidian-emerald"
-          )
+          setTheme((prev) => (prev === "light" ? "dark" : "light"))
         }
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}

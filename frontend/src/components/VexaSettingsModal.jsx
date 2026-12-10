@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import {
   X, Sliders, Sparkles, Volume2, Database, ShieldCheck,
   Check, Plus, Trash2, Download, Upload, Link2, LogOut,
-  Gem, Copy, ExternalLink
+  Gem, Copy, ExternalLink, Moon, Sun
 } from "lucide-react";
 
 export const DEFAULT_VEXA_GEMS = [
@@ -286,23 +286,33 @@ export default function VexaSettingsModal({
               <div className="vexa-tab-panel">
                 <div className="vexa-setting-row">
                   <div className="vexa-setting-info">
-                    <label htmlFor="vexa-theme-select" className="vexa-setting-label">
+                    <span className="vexa-setting-label">
                       Appearance Theme
-                    </label>
+                    </span>
                     <p className="vexa-setting-desc">
-                      Saved privately to your account ({user?.uid?.slice(0, 8)}…).
+                      Choose ChatGPT-style Dark or Light appearance.
                     </p>
                   </div>
-                  <select
-                    id="vexa-theme-select"
-                    value={theme}
-                    onChange={(e) => onChangeTheme?.(e.target.value)}
-                    className="vexa-setting-select"
-                  >
-                    <option value="obsidian-emerald">Obsidian Emerald</option>
-                    <option value="oled-black">Deep OLED Black</option>
-                    <option value="slate-dark">Slate Dark</option>
-                  </select>
+                  <div className="vexa-theme-toggle-group" role="group" aria-label="Appearance Theme">
+                    <button
+                      type="button"
+                      className={`vexa-theme-pill ${theme !== "light" ? "active" : ""}`}
+                      onClick={() => onChangeTheme?.("dark")}
+                      aria-pressed={theme !== "light"}
+                    >
+                      <Moon size={15} />
+                      <span>Dark</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`vexa-theme-pill ${theme === "light" ? "active" : ""}`}
+                      onClick={() => onChangeTheme?.("light")}
+                      aria-pressed={theme === "light"}
+                    >
+                      <Sun size={15} />
+                      <span>Light</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="vexa-setting-divider" />
