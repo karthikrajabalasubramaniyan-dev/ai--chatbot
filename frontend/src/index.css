@@ -4784,19 +4784,57 @@ body.light-mode .markdown-content tbody tr:hover td {
   padding: 8px 10px;
   border-radius: 11px;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   text-align: left;
   cursor: pointer;
-  transition: background 0.14s ease;
+  transition: background 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
   box-sizing: border-box;
 }
 
 .model-picker-option:hover {
   background: var(--bg-pill);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.model-picker-option.icon-vexa:hover,
+.model-picker-option.icon-openai:hover {
+  border-color: rgba(16, 185, 129, 0.36);
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.1);
+}
+
+.model-picker-option.icon-groq:hover {
+  border-color: rgba(245, 80, 54, 0.36);
+  box-shadow: 0 0 14px rgba(245, 80, 54, 0.1);
+}
+
+.model-picker-option.icon-deepseek:hover {
+  border-color: rgba(56, 189, 248, 0.38);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.1);
+}
+
+.model-picker-option.icon-qwen-coder:hover {
+  border-color: rgba(168, 85, 247, 0.38);
+  box-shadow: 0 0 14px rgba(168, 85, 247, 0.1);
+}
+
+.model-picker-option.icon-nvidia:hover {
+  border-color: rgba(118, 185, 0, 0.38);
+  box-shadow: 0 0 14px rgba(118, 185, 0, 0.1);
+}
+
+.model-picker-option.icon-gemini:hover {
+  border-color: rgba(96, 165, 250, 0.38);
+  box-shadow: 0 0 14px rgba(96, 165, 250, 0.1);
+}
+
+.model-picker-option.icon-claude:hover {
+  border-color: rgba(251, 191, 36, 0.38);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.1);
 }
 
 .model-picker-option.is-selected {
   background: var(--bg-pill-hover);
+  border-color: var(--border-color);
 }
 
 .model-picker-option-icon {
@@ -4850,6 +4888,16 @@ body.light-mode .markdown-content tbody tr:hover td {
   color: #9ae62e;
 }
 
+.model-picker-tag.provider-deepseek {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+}
+
+.model-picker-tag.provider-qwen-coder {
+  background: rgba(168, 85, 247, 0.14);
+  color: #d8b4fe;
+}
+
 .model-picker-tag.provider-groq {
   background: rgba(245, 80, 54, 0.14);
   color: #fb816d;
@@ -4873,6 +4921,14 @@ body.light-mode .markdown-content tbody tr:hover td {
 
 [data-theme="light"] .model-picker-tag.provider-nvidia {
   color: #4d7c0f;
+}
+
+[data-theme="light"] .model-picker-tag.provider-deepseek {
+  color: #0369a1;
+}
+
+[data-theme="light"] .model-picker-tag.provider-qwen-coder {
+  color: #7e22ce;
 }
 
 [data-theme="light"] .model-picker-tag.provider-groq {
