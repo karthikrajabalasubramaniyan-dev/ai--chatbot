@@ -3,7 +3,7 @@ import {
   Plus, MessageSquare, Trash2, Edit2, Check, X, Moon, Sun,
   PanelLeftClose, Search, Pin, PinOff, Sparkles, GraduationCap,
   Code2, Bookmark, ChevronRight, LogOut, Lightbulb, Gem,
-  Activity, Sliders, ChevronUp
+  Activity, Sliders, ChevronUp, Star
 } from "lucide-react";
 import { getTranslation } from "../i18n/translations";
 
@@ -94,6 +94,7 @@ export default function Sidebar({
   onSelectWorkspace,
   onSelectPromptTemplate,
   onOpenSettings,
+  onOpenFeedback,
   uiLanguage = "auto"
 }) {
   const t = (key) => getTranslation(uiLanguage, key);
@@ -499,6 +500,16 @@ export default function Sidebar({
               {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
             </button>
           </div>
+
+          <button
+            type="button"
+            className="sidebar-feedback-btn"
+            onClick={() => onOpenFeedback?.()}
+            title="Rate VEXA or send feedback"
+          >
+            <Star size={14} />
+            <span>Feedback &amp; Rating</span>
+          </button>
 
           {/* Clickable User Profile Pill */}
           <button

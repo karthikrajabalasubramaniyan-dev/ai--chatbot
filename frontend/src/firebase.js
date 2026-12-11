@@ -13,7 +13,7 @@ import {
   sendEmailVerification,
   reload
 } from "firebase/auth";
-import { getFirestore, doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
+import { getFirestore, collection, addDoc, doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCnkP5LUC3mRDAavMckNCGcaZRMQCvKuV0",
@@ -156,4 +156,71 @@ export async function getSharedChatSnapshot(shareId) {
 export async function deleteSharedChatSnapshot(shareId) {
   if (!shareId || typeof shareId !== "string") return;
   await deleteDoc(doc(db, "shared_chats", shareId.trim()));
+}
+
+const LOCAL_FEEDBACK_STORAGE_KEY = "vexa-feedback-entries";
+
+function saveFeedbackLocally(entry) {
+  try {
+    const raw = localStorage.getItem(LOCAL_FEEDBACK_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const list = Array.isArray(parsed) ? parsed : [];
+    localStorage.setItem(
+      LOCAL_FEEDBACK_STORAGE_KEY,
+      JSON.stringify([...list.slice(-49), entry])
+    );
+  } catch {
+    // Ignore localStorage quota or private mode restrictions
+  }
+}
+
+/**
+ * Saves message ratings and app feedback to Firestore `vexa_feedback`,
+ * with automatic localStorage fallback for guests or offline sessions.
+ */
+export async function saveVexaFeedback(payload = {}) {
+  const uid = payload.uid || auth.currentUser?.uid || "guest";
+  const createdAt = payload.createdAt || new Date().toISOString();
+  const entry = {
+    type: payload.type || "app_feedback",
+    uid,
+    createdAt
+  };
+
+  if (entry.type === "message_rating") {
+    entry.rating = payload.rating === "down" ? "down" : "up";
+    if (payload.model) entry.model = String(payload.model);
+    if (payload.messageId) entry.messageId = String(payload.messageId);
+    if (Array.isArray(payload.tags) && payload.tags.length > 0) {
+      entry.tags = payload.tags.map((tag) => String(tag));
+    }
+    if (payload.note) entry.note = String(payload.note);
+  } else {
+    entry.stars = Number(payload.stars || 0);
+    entry.category = String(payload.category || "General");
+    entry.message = String(payload.message || "");
+    if (payload.userEmail) entry.userEmail = String(payload.userEmail);
+  }
+
+  saveFeedbackLocally(entry);
+
+  const shouldUseLocalOnly =
+    !auth.currentUser ||
+    uid === "guest" ||
+    (typeof navigator !== "undefined" && navigator.onLine === false);
+
+  if (shouldUseLocalOnly) {
+    return { savedTo: "local", entry };
+  }
+
+  try {
+    const docRef = await addDoc(collection(db, "vexa_feedback"), entry);
+    return { id: docRef.id, savedTo: "firestore", entry };
+  } catch (err) {
+    console.warn(
+      "Firestore vexa_feedback write failed; kept localStorage fallback:",
+      err?.code || err?.message || err
+    );
+    return { savedTo: "local", entry };
+  }
 }

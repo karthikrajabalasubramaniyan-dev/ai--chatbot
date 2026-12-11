@@ -4,6 +4,7 @@ import ChatArea from "./components/ChatArea";
 import BuilderCanvas from "./components/BuilderCanvas";
 import SharedChatView from "./components/SharedChatView";
 import VexaSettingsModal, { DEFAULT_VEXA_GEMS } from "./components/VexaSettingsModal";
+import FeedbackModal from "./components/FeedbackModal";
 import VexaVoiceAgent from "./components/VexaVoiceAgent";
 import { playNeuralTTS, stopAudio, setPreferredVoiceLang, setPreferredSpeechRate } from "./utils/audioService";
 import { API_BASE, fetchApi, parseChatApiResponse } from "./utils/apiConfig";
@@ -120,9 +121,11 @@ export default function App() {
   const [dailyUsageCount, setDailyUsageCount] = useState(0);
   const [sharedLinks, setSharedLinks] = useState([]);
 
-  // VEXA Tabbed Settings Modal & Live Voice Agent States
+  // VEXA Tabbed Settings Modal, Feedback Modal & Live Voice Agent States
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState("general");
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [feedbackToast, setFeedbackToast] = useState("");
   const [isVoiceAgentOpen, setIsVoiceAgentOpen] = useState(false);
   const [agentMode, setAgentMode] = useState(false);
 
@@ -1357,6 +1360,12 @@ export default function App() {
           }
         }}
         onOpenSettings={handleOpenSettings}
+        onOpenFeedback={() => {
+          if (window.innerWidth < 1024) {
+            setIsSidebarOpen(false);
+          }
+          setIsFeedbackOpen(true);
+        }}
         uiLanguage={uiLanguage}
       />
 
@@ -1456,7 +1465,25 @@ export default function App() {
         conversations={conversations}
         onClearAllChats={() => handleClearAll(true)}
         onLogout={handleLogout}
+        onOpenFeedback={() => setIsFeedbackOpen(true)}
       />
+
+      {/* Feedback & Star Rating Modal */}
+      <FeedbackModal
+        isOpen={isFeedbackOpen}
+        onClose={() => setIsFeedbackOpen(false)}
+        user={activeUser}
+        onSubmitted={(msg) => {
+          setFeedbackToast(msg || "Thanks for helping improve VEXA!");
+          setTimeout(() => setFeedbackToast(""), 2800);
+        }}
+      />
+
+      {feedbackToast && (
+        <div className="vexa-share-toast vexa-feedback-toast" role="status" aria-live="polite">
+          <span>{feedbackToast}</span>
+        </div>
+      )}
     </div>
   );
 }

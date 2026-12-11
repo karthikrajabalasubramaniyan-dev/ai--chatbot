@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import {
   X, Sliders, Sparkles, Volume2, Database, ShieldCheck,
   Check, Plus, Trash2, Download, Upload, Link2, LogOut,
-  Gem, Copy, ExternalLink, Moon, Sun
+  Gem, Copy, ExternalLink, Moon, Sun, Star
 } from "lucide-react";
 import { SUPPORTED_UI_LANGUAGES, getTranslation } from "../i18n/translations";
 
@@ -80,7 +80,8 @@ export default function VexaSettingsModal({
   onRevokeShareLink,
   conversations = [],
   onClearAllChats,
-  onLogout
+  onLogout,
+  onOpenFeedback
 }) {
   const [activeTab, setActiveTab] = useState(initialTab || "general");
 
@@ -390,6 +391,30 @@ export default function VexaSettingsModal({
                     <option value="openai">OpenAI</option>
                     <option value="claude">Claude</option>
                   </select>
+                </div>
+
+                <div className="vexa-setting-divider" />
+
+                <div className="vexa-setting-row">
+                  <div className="vexa-setting-info">
+                    <span className="vexa-setting-label">
+                      Feedback &amp; Rating
+                    </span>
+                    <p className="vexa-setting-desc">
+                      Rate your experience, report bugs, or suggest features.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="vexa-outline-btn"
+                    onClick={() => {
+                      onClose?.();
+                      onOpenFeedback?.();
+                    }}
+                  >
+                    <Star size={14} />
+                    <span>Feedback &amp; Rating</span>
+                  </button>
                 </div>
               </div>
             )}

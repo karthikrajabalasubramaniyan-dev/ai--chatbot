@@ -1,11 +1,32 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Copy, Check, Volume2, VolumeX, Globe, Download, FileCode, MonitorPlay, FolderOpen } from "lucide-react";
+import {
+  Copy,
+  Check,
+  Volume2,
+  VolumeX,
+  Globe,
+  Download,
+  FileCode,
+  MonitorPlay,
+  FolderOpen,
+  ThumbsUp,
+  ThumbsDown,
+  X
+} from "lucide-react";
 import { playNeuralTTS, stopAudio, subscribeAudioState, getPreferredVoiceLang } from "../utils/audioService";
 import { extractProjectFiles } from "../utils/projectParser";
 import { isFileSystemAccessSupported } from "../utils/localFolderSync";
 import { getTranslation } from "../i18n/translations";
+import { saveVexaFeedback } from "../firebase";
+
+const DOWNVOTE_TAGS = [
+  "Inaccurate",
+  "Slow response",
+  "Wrong language",
+  "UI / Code bug"
+];
 
 // Preprocess markdown to ensure table blocks have proper newline boundaries, matching columns and blank lines
 function preprocessMarkdown(content) {
@@ -287,6 +308,7 @@ function CodeBlock({ language, code }) {
 
 export default function MessageItem({
   message,
+  userId = "",
   onOpenBuilderCanvas,
   onWriteProjectFiles,
   onDownloadProjectZip,
@@ -298,6 +320,13 @@ export default function MessageItem({
   const [copied, setCopied] = useState(false);
   const [isSpeakingThis, setIsSpeakingThis] = useState(false);
   const [genImgLoaded, setGenImgLoaded] = useState(false);
+  const [feedbackRating, setFeedbackRating] = useState(null);
+  const [showDownPopover, setShowDownPopover] = useState(false);
+  const [downTags, setDownTags] = useState([]);
+  const [downNote, setDownNote] = useState("");
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [feedbackSaved, setFeedbackSaved] = useState(false);
+  const downPopoverRef = useRef(null);
 
   useEffect(() => {
     setGenImgLoaded(false);
@@ -364,6 +393,71 @@ export default function MessageItem({
     navigator.clipboard.writeText(message.content);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  useEffect(() => {
+    if (!showDownPopover) return;
+    const handleOutsideClick = (e) => {
+      if (downPopoverRef.current && !downPopoverRef.current.contains(e.target)) {
+        setShowDownPopover(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === "Escape") setShowDownPopover(false);
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [showDownPopover]);
+
+  const handleThumbsUp = async () => {
+    setShowDownPopover(false);
+    setFeedbackRating("up");
+    setFeedbackSaved(true);
+    setTimeout(() => setFeedbackSaved(false), 2000);
+    await saveVexaFeedback({
+      type: "message_rating",
+      rating: "up",
+      model: message.model || "vexa",
+      messageId: message.id,
+      uid: userId || "guest",
+      createdAt: new Date().toISOString()
+    });
+  };
+
+  const handleToggleDownTag = (tag) => {
+    setDownTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleSubmitDownFeedback = async (e) => {
+    e.preventDefault();
+    if (submittingFeedback) return;
+    setSubmittingFeedback(true);
+    try {
+      await saveVexaFeedback({
+        type: "message_rating",
+        rating: "down",
+        model: message.model || "vexa",
+        messageId: message.id,
+        uid: userId || "guest",
+        tags: downTags,
+        note: downNote.trim(),
+        createdAt: new Date().toISOString()
+      });
+      setFeedbackRating("down");
+      setShowDownPopover(false);
+      setDownNote("");
+      setDownTags([]);
+      setFeedbackSaved(true);
+      setTimeout(() => setFeedbackSaved(false), 2200);
+    } finally {
+      setSubmittingFeedback(false);
+    }
   };
 
   const formattedTime = message.timestamp
@@ -575,6 +669,91 @@ export default function MessageItem({
             {isSpeakingThis ? <VolumeX size={14} /> : <Volume2 size={14} />}
             <span>{isSpeakingThis ? t("stop") : t("read")}</span>
           </button>
+
+          <button
+            type="button"
+            className={`ai-action-btn rating-up ${feedbackRating === "up" ? "active" : ""}`}
+            onClick={handleThumbsUp}
+            title="Helpful response"
+            aria-label="Thumbs up"
+            aria-pressed={feedbackRating === "up"}
+          >
+            <ThumbsUp size={14} />
+          </button>
+
+          <div className="ai-feedback-popover-wrap" ref={downPopoverRef}>
+            <button
+              type="button"
+              className={`ai-action-btn rating-down ${feedbackRating === "down" ? "active" : ""}`}
+              onClick={() => setShowDownPopover((prev) => !prev)}
+              title="Report an issue with this reply"
+              aria-label="Thumbs down"
+              aria-expanded={showDownPopover}
+              aria-pressed={feedbackRating === "down"}
+            >
+              <ThumbsDown size={14} />
+            </button>
+
+            {showDownPopover && (
+              <form
+                className="ai-downvote-popover"
+                onSubmit={handleSubmitDownFeedback}
+                role="dialog"
+                aria-label="Response feedback"
+              >
+                <div className="ai-downvote-header">
+                  <span>What could be improved?</span>
+                  <button
+                    type="button"
+                    className="ai-downvote-close"
+                    onClick={() => setShowDownPopover(false)}
+                    aria-label="Close feedback popover"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div className="ai-downvote-tags">
+                  {DOWNVOTE_TAGS.map((tag) => {
+                    const selected = downTags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        className={`ai-downvote-tag ${selected ? "selected" : ""}`}
+                        onClick={() => handleToggleDownTag(tag)}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <input
+                  type="text"
+                  value={downNote}
+                  onChange={(e) => setDownNote(e.target.value)}
+                  placeholder="Optional note..."
+                  className="ai-downvote-input"
+                  maxLength={300}
+                />
+
+                <div className="ai-downvote-actions">
+                  <button
+                    type="submit"
+                    className="ai-downvote-submit"
+                    disabled={submittingFeedback || (downTags.length === 0 && !downNote.trim())}
+                  >
+                    {submittingFeedback ? "Saving..." : "Submit"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          {feedbackSaved && (
+            <span className="ai-feedback-saved">Thanks!</span>
+          )}
 
           {formattedTime && <span className="message-hover-time">{formattedTime}</span>}
         </div>

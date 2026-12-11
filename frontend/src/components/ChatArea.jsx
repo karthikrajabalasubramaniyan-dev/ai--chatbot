@@ -545,6 +545,7 @@ export default function ChatArea({
               <MessageItem
                 key={msg.id}
                 message={msg}
+                userId={userId}
                 onOpenBuilderCanvas={onOpenBuilderCanvas}
                 onWriteProjectFiles={onWriteProjectFiles}
                 onDownloadProjectZip={onDownloadProjectZip}
