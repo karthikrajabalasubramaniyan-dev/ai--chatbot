@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const path = require("path");
 const fs = require("fs");
+const zlib = require("zlib");
 const dns = require("dns/promises");
 const multer = require("multer");
 const upload = multer({
@@ -21,6 +22,7 @@ try {
 }
 
 const app = express();
+app.set("trust proxy", 1);
 const PORT = process.env.PORT || 5000;
 
 const corsOptions = {
@@ -32,6 +34,59 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
+
+// Optional `compression` middleware with zero-dependency gzip fallback for JSON/text responses
+let loadedCompression = null;
+try {
+  loadedCompression = require("compression");
+} catch (_) {
+  loadedCompression = null;
+}
+
+if (typeof loadedCompression === "function") {
+  app.use(
+    loadedCompression({
+      filter: (req, res) => {
+        if (req.headers["x-no-compression"]) return false;
+        const ct = String(res.getHeader("Content-Type") || "").toLowerCase();
+        if (ct.includes("text/event-stream")) return false;
+        return loadedCompression.filter(req, res);
+      }
+    })
+  );
+} else {
+  app.use((req, res, next) => {
+    const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    if (!/\bgzip\b/i.test(acceptEncoding) || req.method === "HEAD") {
+      return next();
+    }
+
+    const origJson = res.json.bind(res);
+    res.json = (body) => {
+      if (res.headersSent) return origJson(body);
+      let jsonStr;
+      try {
+        jsonStr = JSON.stringify(body);
+      } catch (_) {
+        return origJson(body);
+      }
+      if (!jsonStr || jsonStr.length < 1024) {
+        return origJson(body);
+      }
+      try {
+        const compressed = zlib.gzipSync(jsonStr);
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        return res.send(compressed);
+      } catch (_) {
+        return origJson(body);
+      }
+    };
+    return next();
+  });
+}
+
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
@@ -46,23 +101,106 @@ function extractUserId(req) {
   return raw.trim().replace(/[^a-zA-Z0-9_-]/g, "");
 }
 
-// Per-user session & request tracking (strictly keyed by `${userId}:${sessionId}`)
+// User-scoped rate limiter (60 req/min per authenticated userId before IP fallback) with bounded memory sweep
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT_MAX_REQUESTS = 60;
+const MAX_RATE_LIMIT_ENTRIES = 10000;
+const rateLimitStore = new Map();
+
+function getRateLimitKey(req) {
+  const uid = extractUserId(req);
+  if (uid) return `user:${uid}`;
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  const ip = req.ip || forwarded || req.socket?.remoteAddress || "unknown";
+  return `ip:${ip}`;
+}
+
+function userScopedRateLimiter(req, res, next) {
+  if (
+    req.method === "OPTIONS" ||
+    req.path === "/health" ||
+    req.path === "/v1/health" ||
+    req.originalUrl === "/api/health" ||
+    req.originalUrl === "/api/v1/health"
+  ) {
+    return next();
+  }
+
+  const now = Date.now();
+  const key = getRateLimitKey(req);
+  let bucket = rateLimitStore.get(key);
+
+  if (!bucket || now >= bucket.resetAt) {
+    if (!bucket && rateLimitStore.size >= MAX_RATE_LIMIT_ENTRIES) {
+      const oldestKey = rateLimitStore.keys().next().value;
+      if (oldestKey) rateLimitStore.delete(oldestKey);
+    }
+    bucket = { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS };
+    rateLimitStore.set(key, bucket);
+  } else {
+    bucket.count += 1;
+  }
+
+  const remaining = Math.max(0, RATE_LIMIT_MAX_REQUESTS - bucket.count);
+  const resetSeconds = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+  res.setHeader("X-RateLimit-Limit", String(RATE_LIMIT_MAX_REQUESTS));
+  res.setHeader("X-RateLimit-Remaining", String(remaining));
+  res.setHeader("X-RateLimit-Reset", String(resetSeconds));
+
+  if (bucket.count > RATE_LIMIT_MAX_REQUESTS) {
+    res.setHeader("Retry-After", String(resetSeconds));
+    return res.status(429).json({
+      success: false,
+      error: "Too many requests. Please wait a moment and try again.",
+      retryAfterSeconds: resetSeconds
+    });
+  }
+
+  return next();
+}
+
+app.use(["/api", "/v1"], userScopedRateLimiter);
+
+// Per-user session & request tracking (strictly keyed by `${userId}:${sessionId}` with bounded TTL eviction)
+const MAX_SESSION_CONTEXT_ENTRIES = 5000;
+const SESSION_CONTEXT_TTL_MS = 6 * 60 * 60 * 1000;
 const userSessionContexts = new Map();
+
+const cleanupInterval = setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of rateLimitStore.entries()) {
+    if (!bucket || now >= bucket.resetAt) {
+      rateLimitStore.delete(key);
+    }
+  }
+  for (const [key, ctx] of userSessionContexts.entries()) {
+    if (!ctx || (ctx.lastActivityMs && now - ctx.lastActivityMs > SESSION_CONTEXT_TTL_MS)) {
+      userSessionContexts.delete(key);
+    }
+  }
+}, 60 * 1000);
+cleanupInterval.unref?.();
 
 function trackUserRequestContext(userId, sessionId, metadata = {}) {
   if (!userId) return null;
   const scopedKey = `${userId}:${sessionId || "default"}`;
+  if (!userSessionContexts.has(scopedKey) && userSessionContexts.size >= MAX_SESSION_CONTEXT_ENTRIES) {
+    const oldestKey = userSessionContexts.keys().next().value;
+    if (oldestKey) userSessionContexts.delete(oldestKey);
+  }
   const existing = userSessionContexts.get(scopedKey) || {
     userId,
     sessionId: sessionId || "default",
     requestCount: 0
   };
+  const nowMs = Date.now();
   const updated = {
     ...existing,
     ...metadata,
     userId,
     requestCount: existing.requestCount + 1,
-    lastActivityAt: new Date().toISOString()
+    lastActivityMs: nowMs,
+    lastActivityAt: new Date(nowMs).toISOString()
   };
   userSessionContexts.set(scopedKey, updated);
   return scopedKey;
@@ -191,29 +329,14 @@ function isMasked(key) {
   return key.includes("...") || key.includes("•••") || key === "••••••••";
 }
 
-// Health check
-app.get(["/api/health", "/api/v1/health"], (req, res) => {
-  const settings = readSettings();
-  const geminiKey = resolveApiKey("gemini", settings);
-  const groqKey = resolveApiKey("groq", settings);
-  const openRouterKey = resolveApiKey("openrouter", settings);
-  const nvidiaKey = resolveApiKey("nvidia", settings);
-  const openaiKey = resolveApiKey("openai", settings);
-  const claudeKey = resolveApiKey("claude", settings);
-
-  const isLive = Boolean(
-    !isPlaceholderKey(geminiKey) ||
-    !isPlaceholderKey(groqKey) ||
-    !isPlaceholderKey(openRouterKey) ||
-    !isPlaceholderKey(nvidiaKey) ||
-    !isPlaceholderKey(openaiKey) ||
-    !isPlaceholderKey(claudeKey)
-  );
+// Instant non-blocking health check (<5ms, zero disk I/O)
+app.get(["/api/health", "/api/v1/health"], (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   return res.status(200).json({
-    status: "ok",
+    ok: true,
+    status: "ready",
     service: "vexa-backend",
-    timestamp: Date.now(),
-    mode: isLive ? "live" : "mock"
+    timestamp: Date.now()
   });
 });
 
@@ -638,6 +761,48 @@ function getOpenRouterHeaders(apiKey) {
 /**
  * Calls an OpenAI-compatible non-streaming chat completions endpoint (OpenRouter, NVIDIA NIM, etc.).
  */
+function isTransientProviderError(err) {
+  if (!err) return false;
+  const status = Number(err.status || err?.response?.status || 0);
+  if ([408, 429, 500, 502, 503, 504].includes(status)) return true;
+  if (err.isTimeout || err.isTransient || err.name === "AbortError") return true;
+  const msg = String(err.message || "");
+  return /\b(429|502|503|504)\b|rate limit|too many requests|timeout|timed out|aborted|ECONNRESET|fetch failed/i.test(
+    msg
+  );
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 25000) {
+  const controller = new AbortController();
+  const callerSignal = options.signal;
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError" && !callerSignal?.aborted) {
+      const timeoutErr = new Error(`Upstream request timed out after ${timeoutMs}ms`);
+      timeoutErr.status = 504;
+      timeoutErr.isTimeout = true;
+      timeoutErr.isTransient = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (callerSignal) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+}
+
 async function callOpenRouterCompletion({
   apiKey,
   model = OPENROUTER_LLAMA_70B_MODEL,
@@ -649,25 +814,27 @@ async function callOpenRouterCompletion({
   headers = null,
   providerLabel = "OpenRouter"
 }) {
-  const controller = signal ? null : new AbortController();
-  const timer = controller ? setTimeout(() => controller.abort(), 45000) : null;
-
   let response;
   try {
-    response = await fetch(apiUrl, {
-      method: "POST",
-      headers: headers || getOpenRouterHeaders(apiKey),
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature,
-        max_tokens: maxTokens,
-        stream: false
-      }),
-      signal: signal || controller?.signal
-    });
-  } finally {
-    if (timer) clearTimeout(timer);
+    response = await fetchWithTimeout(
+      apiUrl,
+      {
+        method: "POST",
+        headers: headers || getOpenRouterHeaders(apiKey),
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature,
+          max_tokens: maxTokens,
+          stream: false
+        }),
+        signal
+      },
+      25000
+    );
+  } catch (err) {
+    err.isTransient = err.isTransient || isTransientProviderError(err);
+    throw err;
   }
 
   if (!response.ok) {
@@ -675,6 +842,7 @@ async function callOpenRouterCompletion({
     const httpErr = new Error(`${providerLabel} HTTP ${response.status}: ${errorText}`);
     httpErr.status = response.status;
     httpErr.errorBody = errorText;
+    httpErr.isTransient = [408, 429, 500, 502, 503, 504].includes(response.status);
     throw httpErr;
   }
 
@@ -887,7 +1055,7 @@ async function generateOpenRouterResponse(apiKey, { message, history, liveSearch
 
 async function generateGroqResponse(apiKey, { message, history, liveSearch = true, attachment, customInstructions, gemSystemPrompt, preferredLanguage, isVoiceTurn = false, agentMode = false }) {
   const Groq = require("groq-sdk");
-  const groq = new Groq({ apiKey });
+  const groq = new Groq({ apiKey, timeout: 25000, maxRetries: 1 });
 
   // Fetch live search context if enabled
   let searchContext = "";
@@ -952,7 +1120,10 @@ async function generateGroqResponse(apiKey, { message, history, liveSearch = tru
   }
 
   if (!completion && lastError) {
-    throw new Error(`Groq failed: ${sanitizeError(lastError.message)}`);
+    const wrapped = new Error(`Groq failed: ${sanitizeError(lastError.message)}`);
+    wrapped.status = lastError?.status || lastError?.response?.status || 502;
+    wrapped.isTransient = isTransientProviderError(lastError) || isTransientProviderError(wrapped);
+    throw wrapped;
   }
 
   return completion?.choices?.[0]?.message?.content || "";
@@ -1092,7 +1263,7 @@ async function generateOpenAiResponse(apiKey, { message, history, attachment, cu
 
   for (const modelId of candidateModels) {
     try {
-      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      const response = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1104,7 +1275,7 @@ async function generateOpenAiResponse(apiKey, { message, history, attachment, cu
           temperature: 0.5,
           max_tokens: 1024
         })
-      });
+      }, 25000);
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -1199,7 +1370,7 @@ async function generateClaudeResponse(apiKey, { message, history, attachment, cu
 
   for (const modelId of candidateModels) {
     try {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
+      const response = await fetchWithTimeout("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1212,7 +1383,7 @@ async function generateClaudeResponse(apiKey, { message, history, attachment, cu
           system: systemPrompt,
           messages: formattedMessages
         })
-      });
+      }, 25000);
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -1242,7 +1413,15 @@ async function executeAiGeneration(modelName, apiKey, payload) {
     return await generateNvidiaResponse(apiKey, { ...payload, modelId: m });
   } else if (m === "openrouter-llama-70b") {
     return await generateOpenRouterResponse(apiKey, payload);
-  } else if (m === "llama-3.3-70b-versatile" || m === "groq" || m === "groq-70b") {
+  } else if (
+    m === "llama-3.3-70b-versatile" ||
+    m === "groq" ||
+    m === "groq-70b" ||
+    m === "groq-oss" ||
+    m === "vexa-agent-pro" ||
+    m === "openai/gpt-oss-120b" ||
+    m === "openai/gpt-oss-20b"
+  ) {
     const settings = readSettings(payload.userId || "");
     const openRouterKey = resolveApiKey("openrouter", settings).trim();
     if (!hasImage && !isPlaceholderKey(openRouterKey)) {
@@ -1402,12 +1581,13 @@ async function handleChatRequest(req, res) {
     });
   }
 
-  // Attempt generation with cascade fallback across configured models
+  // Attempt generation with cascade fallback + automatic retry on transient 429/502/503/timeout
   let finalResponse = null;
   let usedModel = activeModel || "llama-3.3-70b-versatile";
   let lastAttemptError = null;
 
-  for (const candidate of modelsToAttempt) {
+  for (let i = 0; i < modelsToAttempt.length; i += 1) {
+    const candidate = modelsToAttempt[i];
     try {
       const candidateReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
       if (candidateReply && String(candidateReply).trim()) {
@@ -1434,7 +1614,29 @@ async function handleChatRequest(req, res) {
           ? String(err.status)
           : sanitizeError(err?.message || "Error").slice(0, 60);
       }
-      console.warn(`Provider ${candidate.model} failed, attempting next fallback:`, sanitizeError(err.message));
+
+      // If this was the only configured provider and hit 429/502/503/timeout, retry once before failing
+      const hasNextCandidate = i < modelsToAttempt.length - 1;
+      if (!hasNextCandidate && isTransientProviderError(err)) {
+        try {
+          await new Promise((r) => setTimeout(r, 350));
+          const retryReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
+          if (retryReply && String(retryReply).trim()) {
+            finalResponse = String(retryReply);
+            usedModel = isNvidiaModelRequest(candidate.model)
+              ? resolveNvidiaModelId(candidate.model)
+              : candidate.model || usedModel;
+            break;
+          }
+        } catch (retryErr) {
+          lastAttemptError = retryErr;
+        }
+      }
+
+      console.warn(
+        `Provider ${candidate.model} failed${isTransientProviderError(err) ? " (429/timeout/5xx)" : ""}, attempting next fallback:`,
+        sanitizeError(err.message)
+      );
     }
   }
 
@@ -1684,26 +1886,34 @@ async function handleGroqChatRequest(req, res) {
     : [...new Set(defaultCascade)];
 
   if (hasGroqKey) {
+    let sawTransientGroqError = false;
     for (const modelId of candidateModels) {
       try {
-        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${groqKey}`,
-            "Content-Type": "application/json"
+        const response = await fetchWithTimeout(
+          "https://api.groq.com/openai/v1/chat/completions",
+          {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${groqKey}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              model: modelId,
+              messages: messages,
+              max_tokens: isVoiceTurn ? 420 : (isGroqAgentMode ? 2048 : 1024),
+              temperature: isGroqAgentMode ? 0.35 : 0.7
+            })
           },
-          body: JSON.stringify({
-            model: modelId,
-            messages: messages,
-            max_tokens: isVoiceTurn ? 420 : (isGroqAgentMode ? 2048 : 1024),
-            temperature: isGroqAgentMode ? 0.35 : 0.7
-          })
-        });
+          25000
+        );
 
         if (!response.ok) {
-          const errorText = await response.text();
+          const errorText = await response.text().catch(() => "");
           console.warn(`Groq API notice [HTTP ${response.status}] for model ${modelId}:`, sanitizeError(errorText));
           lastErrorDetail = `HTTP ${response.status}: ${errorText}`;
+          if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
+            sawTransientGroqError = true;
+          }
           continue;
         }
 
@@ -1717,7 +1927,42 @@ async function handleGroqChatRequest(req, res) {
       } catch (fetchErr) {
         console.warn(`Groq fetch exception for model ${modelId}:`, sanitizeError(fetchErr.message));
         lastErrorDetail = fetchErr.message;
+        if (isTransientProviderError(fetchErr)) {
+          sawTransientGroqError = true;
+        }
       }
+    }
+
+    // If Groq hit transient 429/502/503/timeout and no Gemini fallback key exists, retry primary once quickly
+    if (!reply && sawTransientGroqError && !hasGeminiKey && candidateModels[0]) {
+      try {
+        await new Promise((r) => setTimeout(r, 350));
+        const retryRes = await fetchWithTimeout(
+          "https://api.groq.com/openai/v1/chat/completions",
+          {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${groqKey}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              model: candidateModels[0],
+              messages,
+              max_tokens: isVoiceTurn ? 420 : (isGroqAgentMode ? 2048 : 1024),
+              temperature: isGroqAgentMode ? 0.35 : 0.7
+            })
+          },
+          25000
+        );
+        if (retryRes.ok) {
+          const retryData = await retryRes.json();
+          const retryContent = retryData?.choices?.[0]?.message?.content;
+          if (retryContent && retryContent.trim()) {
+            reply = retryContent;
+            successfulModel = candidateModels[0];
+          }
+        }
+      } catch (_) { }
     }
   }
 
@@ -3992,8 +4237,21 @@ const FRONTEND_DIST_DIR = path.join(__dirname, "..", "frontend", "dist");
 const FRONTEND_INDEX_FILE = path.join(FRONTEND_DIST_DIR, "index.html");
 
 if (fs.existsSync(FRONTEND_INDEX_FILE)) {
-  app.use(express.static(FRONTEND_DIST_DIR));
+  app.use(
+    express.static(FRONTEND_DIST_DIR, {
+      maxAge: "7d",
+      etag: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-cache");
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader("Cache-Control", "public, max-age=604800, immutable");
+        }
+      }
+    })
+  );
   app.get("*", (req, res) => {
+    res.setHeader("Cache-Control", "no-cache");
     return res.sendFile(FRONTEND_INDEX_FILE);
   });
 } else {

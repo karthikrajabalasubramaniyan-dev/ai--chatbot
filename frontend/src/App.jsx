@@ -256,6 +256,30 @@ export default function App() {
     }
   };
 
+  // Background backend pre-warm on app boot so Render container wakes up during sign-in
+  useEffect(() => {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
+
+    fetch(`${API_BASE}/api/health`, {
+      method: "GET",
+      mode: "cors",
+      cache: "no-store",
+      signal: controller?.signal
+    })
+      .catch(() => {
+        // Non-blocking wake-up ping; ignore cold-start/offline abort errors
+      })
+      .finally(() => {
+        if (timeoutId) clearTimeout(timeoutId);
+      });
+
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      controller?.abort();
+    };
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     (async () => {
