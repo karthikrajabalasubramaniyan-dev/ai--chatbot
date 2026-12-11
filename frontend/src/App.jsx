@@ -24,7 +24,15 @@ import {
   where,
   writeBatch
 } from "firebase/firestore";
-import { auth, db, reload, saveSharedChatSnapshot, deleteSharedChatSnapshot } from "./firebase";
+import {
+  auth,
+  authPersistenceReady,
+  getRedirectResult,
+  db,
+  reload,
+  saveSharedChatSnapshot,
+  deleteSharedChatSnapshot
+} from "./firebase";
 
 const TRUSTED_OAUTH_PROVIDERS = ["google.com", "microsoft.com", "github.com"];
 
@@ -249,6 +257,21 @@ export default function App() {
   };
 
   useEffect(() => {
+    let mounted = true;
+    (async () => {
+      await authPersistenceReady;
+      try {
+        await getRedirectResult(auth);
+      } catch (err) {
+        if (mounted) {
+          console.warn(
+            "Redirect result skipped (restricted sessionStorage or stale redirect state):",
+            err?.code || err?.message || err
+          );
+        }
+      }
+    })();
+
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       if (currentUser && !isUserVerified(currentUser)) {
         try {
@@ -272,7 +295,10 @@ export default function App() {
       setAuthLoading(false);
     });
 
-    return () => unsubscribe();
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, []);
 
   const verifiedUid =

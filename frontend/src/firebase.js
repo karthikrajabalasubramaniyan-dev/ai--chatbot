@@ -5,6 +5,11 @@ import {
   OAuthProvider,
   GithubAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  setPersistence,
+  browserLocalPersistence,
+  inMemoryPersistence,
   sendEmailVerification,
   reload
 } from "firebase/auth";
@@ -24,6 +29,27 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 
+let persistenceSettled = false;
+
+export const authPersistenceReady = (async () => {
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+  } catch (err) {
+    console.warn("browserLocalPersistence unavailable, falling back to inMemoryPersistence:", err);
+    try {
+      await setPersistence(auth, inMemoryPersistence);
+    } catch (memErr) {
+      console.warn("inMemoryPersistence fallback failed:", memErr);
+    }
+  } finally {
+    persistenceSettled = true;
+  }
+})();
+
+export function isAuthPersistenceReady() {
+  return persistenceSettled;
+}
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });
 
@@ -38,6 +64,8 @@ export {
   OAuthProvider,
   GithubAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   sendEmailVerification,
   reload
 };

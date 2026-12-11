@@ -7,10 +7,13 @@ import {
 } from "firebase/auth";
 import {
   auth,
+  authPersistenceReady,
+  isAuthPersistenceReady,
   googleProvider,
   microsoftProvider,
   githubProvider,
   signInWithPopup,
+  signInWithRedirect,
   sendEmailVerification,
   reload
 } from "../firebase";
@@ -88,6 +91,19 @@ function isDisposableEmailDomain(domain) {
   return false;
 }
 
+function isRestrictedInAppBrowser() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return /FBAN|FBAV|Instagram|WhatsApp|Line|wv/i.test(ua);
+}
+
+function isDesktopBrowser() {
+  if (typeof navigator === "undefined") return false;
+  if (isRestrictedInAppBrowser()) return false;
+  const ua = navigator.userAgent || "";
+  return !/Android|iPhone|iPad|iPod|Mobile|Tablet|IEMobile|Opera Mini/i.test(ua);
+}
+
 function isUserVerified(currentUser) {
   if (!currentUser) return false;
   if (currentUser.emailVerified === true) return true;
@@ -153,6 +169,8 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [showResendLink, setShowResendLink] = useState(false);
+  const [inAppBrowserNotice, setInAppBrowserNotice] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const unverifiedCredsRef = useRef(null);
 
   // Only show secondary pending-verification gate when Firebase still holds an active unverified session (e.g. reload)
@@ -194,6 +212,9 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
     setLoading(true);
 
     try {
+      if (!isAuthPersistenceReady()) {
+        await authPersistenceReady;
+      }
       if (isSignup) {
         // Verify original email domain & active DNS MX records on backend before creating account
         let domainCheckRes;
@@ -286,15 +307,83 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
     }
   };
 
+  const handleCopyCurrentLink = async () => {
+    const targetUrl = window.location.href;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(targetUrl);
+      } else {
+        throw new Error("Clipboard API unavailable");
+      }
+    } catch {
+      const textarea = document.createElement("textarea");
+      textarea.value = targetUrl;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand("copy");
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+    setLinkCopied(true);
+    setTimeout(() => setLinkCopied(false), 2400);
+  };
+
   const handleSocialLogin = async (provider, providerName) => {
     setMessage("");
     setIsError(false);
+    setInAppBrowserNotice(false);
+
+    if (isRestrictedInAppBrowser()) {
+      setInAppBrowserNotice(true);
+      return;
+    }
+
     setSocialLoading(providerName);
 
     try {
+      if (!isAuthPersistenceReady()) {
+        await authPersistenceReady;
+      }
       await signInWithPopup(auth, provider);
     } catch (error) {
-      if (error.code === "auth/popup-closed-by-user") {
+      const msgText = String(error?.message || "");
+      const isStorageStateError =
+        error?.code === "auth/web-storage-unsupported" ||
+        /initial state|sessionStorage/i.test(msgText);
+
+      if (error.code === "auth/popup-blocked") {
+        if (isDesktopBrowser()) {
+          try {
+            await signInWithRedirect(auth, provider);
+            return;
+          } catch (redirectError) {
+            const rMsg = String(redirectError?.message || "");
+            if (/initial state|sessionStorage/i.test(rMsg)) {
+              setStatusMessage(
+                "Pop-up was blocked and browser storage is restricted. Please allow pop-ups or sign in with Email above.",
+                true
+              );
+            } else {
+              setStatusMessage(
+                redirectError.message || `${providerName} sign-in failed.`,
+                true
+              );
+            }
+          }
+        } else {
+          setStatusMessage(
+            "Pop-up was blocked by your browser. Please allow pop-ups for VEXA and try again, or sign in with Email above.",
+            true
+          );
+        }
+      } else if (isStorageStateError) {
+        setInAppBrowserNotice(true);
+      } else if (error.code === "auth/popup-closed-by-user") {
         setStatusMessage(`${providerName} sign-in popup was closed.`, true);
       } else if (error.code === "auth/cancelled-popup-request") {
         // Ignore duplicate popup trigger
@@ -533,6 +622,21 @@ function Login({ unverifiedUser = null, onVerificationUpdated }) {
         <p className="vexa-auth-subtitle">
           Multi-Model Intelligence • 2001–2026 Grounding
         </p>
+
+        {inAppBrowserNotice && (
+          <div className="vexa-inapp-notice" role="alert">
+            <p className="vexa-inapp-notice-text">
+              For Google Sign-In, tap the menu (•••) and choose &apos;Open in Browser&apos; (Chrome / Safari), or sign in with Email below.
+            </p>
+            <button
+              type="button"
+              className="vexa-inapp-copy-btn"
+              onClick={handleCopyCurrentLink}
+            >
+              {linkCopied ? "Link Copied!" : "Copy Link"}
+            </button>
+          </div>
+        )}
 
         <form className="vexa-auth-form" onSubmit={handleSubmit}>
           <div className="vexa-input-group">
