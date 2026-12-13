@@ -712,6 +712,7 @@ const NVIDIA_MODEL_ALIASES = {
   "nvidia-deepseek-r1": "deepseek-ai/deepseek-r1",
   "qwen/qwen2.5-coder-32b-instruct": "qwen/qwen2.5-coder-32b-instruct",
   "nvidia-qwen-coder": "qwen/qwen2.5-coder-32b-instruct",
+  "qwen-coder": "qwen/qwen2.5-coder-32b-instruct",
   "qwen2.5-coder-32b": "qwen/qwen2.5-coder-32b-instruct"
 };
 
@@ -1257,7 +1258,7 @@ async function generateOpenAiResponse(apiKey, { message, history, attachment, cu
     messages.push({ role: "user", content: message });
   }
 
-  const candidateModels = ["gpt-4o-mini", "gpt-4o", "gpt-4-turbo", "gpt-3.5-turbo"];
+  const candidateModels = ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"];
   let responseText = null;
   let lastError = null;
 
@@ -1278,8 +1279,12 @@ async function generateOpenAiResponse(apiKey, { message, history, attachment, cu
       }, 25000);
 
       if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`OpenAI HTTP ${response.status}: ${sanitizeError(errorText)}`);
+        const errorText = await response.text().catch(() => "");
+        console.error("OpenAI API failed:", response.status, sanitizeError(errorText));
+        const httpErr = new Error(`OpenAI HTTP ${response.status}: ${sanitizeError(errorText)}`);
+        httpErr.status = response.status;
+        httpErr.isTransient = [408, 429, 500, 502, 503, 504].includes(response.status);
+        throw httpErr;
       }
 
       const data = await response.json();
@@ -1292,7 +1297,10 @@ async function generateOpenAiResponse(apiKey, { message, history, attachment, cu
   }
 
   if (!responseText && lastError) {
-    throw new Error(`OpenAI failed: ${sanitizeError(lastError.message)}`);
+    const wrapped = new Error(`OpenAI failed: ${sanitizeError(lastError.message)}`);
+    wrapped.status = lastError?.status || 502;
+    wrapped.isTransient = lastError?.isTransient || isTransientProviderError(lastError);
+    throw wrapped;
   }
 
   return responseText || "";
@@ -1358,12 +1366,12 @@ async function generateClaudeResponse(apiKey, { message, history, attachment, cu
   }
 
   const candidateModels = [
-    "claude-3-5-sonnet-20241022",
     "claude-3-5-sonnet-latest",
-    "claude-3-7-sonnet-20250219",
-    "claude-3-5-haiku-20241022",
-    "claude-3-sonnet-20240229",
-    "claude-3-haiku-20240307"
+    "claude-3-5-haiku-latest",
+    "claude-3-7-sonnet-latest",
+    "claude-sonnet-4-20250514",
+    "claude-3-5-sonnet-20241022",
+    "claude-3-5-haiku-20241022"
   ];
   let responseText = null;
   let lastError = null;
@@ -1386,8 +1394,12 @@ async function generateClaudeResponse(apiKey, { message, history, attachment, cu
       }, 25000);
 
       if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Claude HTTP ${response.status}: ${sanitizeError(errorText)}`);
+        const errorText = await response.text().catch(() => "");
+        console.error("Claude API failed:", response.status, sanitizeError(errorText));
+        const httpErr = new Error(`Claude HTTP ${response.status}: ${sanitizeError(errorText)}`);
+        httpErr.status = response.status;
+        httpErr.isTransient = [408, 429, 500, 502, 503, 504].includes(response.status);
+        throw httpErr;
       }
 
       const data = await response.json();
@@ -1400,7 +1412,10 @@ async function generateClaudeResponse(apiKey, { message, history, attachment, cu
   }
 
   if (!responseText && lastError) {
-    throw new Error(`Claude failed: ${sanitizeError(lastError.message)}`);
+    const wrapped = new Error(`Claude failed: ${sanitizeError(lastError.message)}`);
+    wrapped.status = lastError?.status || 502;
+    wrapped.isTransient = lastError?.isTransient || isTransientProviderError(lastError);
+    throw wrapped;
   }
 
   return responseText || "";
@@ -1453,6 +1468,20 @@ async function executeAiGeneration(modelName, apiKey, payload) {
     return await generateClaudeResponse(apiKey, payload);
   }
   throw new Error(`Unsupported model: ${modelName}`);
+}
+
+function formatDisplayModelName(modelKey) {
+  const m = String(modelKey || "").trim().toLowerCase();
+  if (!m) return "Groq 70B";
+  if (isNvidiaModelRequest(m)) return resolveNvidiaModelId(modelKey);
+  if (m === "vexa-agent-pro") return "VEXA-Agent-Pro";
+  if (m === "openai") return "OpenAI";
+  if (m === "claude" || m === "anthropic") return "Claude";
+  if (m === "gemini") return "Gemini";
+  if (m === "groq-oss" || m === "openai/gpt-oss-20b") return "Groq GPT-OSS 20B";
+  if (m === "openai/gpt-oss-120b") return "Groq GPT-OSS 120B";
+  if (isLlama70bModelRequest(m) || m === "openrouter-llama-70b") return "Groq 70B";
+  return modelKey;
 }
 
 // -------------------------------------------------------------
@@ -1532,50 +1561,83 @@ async function handleChatRequest(req, res) {
     agentMode: isAgentActive
   };
 
-  // Determine priority order of models to attempt (NVIDIA first when explicitly selected, then fallbacks)
+  // Determine priority order of models to attempt (explicit requested model first, then fallbacks)
   const isExplicitNvidia = isNvidiaModelRequest(activeModel);
-  let nvidiaFailureReason = null;
+  const isExplicitOpenAi = activeModel === "openai";
+  const isExplicitClaude = activeModel === "claude" || activeModel === "anthropic";
+  const isExplicitGemini = activeModel === "gemini";
+  const isExplicitVexaAgent = activeModel === "vexa-agent-pro";
+  let primaryFailureReason = null;
   const modelsToAttempt = [];
 
   if (isExplicitNvidia) {
     if (!isPlaceholder && apiKey) {
-      modelsToAttempt.push({ model: activeModel, key: apiKey });
+      modelsToAttempt.push({ model: activeModel, key: apiKey, isPrimary: true });
     } else {
-      nvidiaFailureReason = "Missing NVIDIA_API_KEY";
+      primaryFailureReason = "Missing NVIDIA_API_KEY";
       console.error("NVIDIA API failed:", 401, "NVIDIA_API_KEY is missing or placeholder.");
+    }
+  } else if (isExplicitOpenAi || isExplicitClaude || isExplicitGemini) {
+    if (!isPlaceholder && apiKey) {
+      modelsToAttempt.push({ model: activeModel, key: apiKey, isPrimary: true });
+    } else {
+      const envVarHint = isExplicitOpenAi
+        ? "OPENAI_API_KEY"
+        : isExplicitClaude
+          ? "ANTHROPIC_API_KEY"
+          : "GEMINI_API_KEY";
+      primaryFailureReason = `Missing ${envVarHint}`;
+      console.error(`${formatDisplayModelName(activeModel)} API failed:`, 401, `${envVarHint} is missing or placeholder.`);
+    }
+  } else if (isExplicitVexaAgent) {
+    const openRouterKey = resolveApiKey("openrouter", settings).trim();
+    const groqKey = resolveApiKey("groq", settings).trim();
+    if (!isPlaceholderKey(groqKey)) {
+      modelsToAttempt.push({ model: "vexa-agent-pro", key: groqKey, isPrimary: true });
+    } else if (!isPlaceholderKey(openRouterKey)) {
+      modelsToAttempt.push({ model: "vexa-agent-pro", key: openRouterKey, isPrimary: true });
+    } else {
+      primaryFailureReason = "Missing GROQ_API_KEY";
+      console.error("VEXA-Agent-Pro failed:", 401, "GROQ_API_KEY / OPENROUTER_API_KEY is missing.");
     }
   } else if (isLlama70bModelRequest(activeModel)) {
     const openRouterKey = resolveApiKey("openrouter", settings).trim();
     const groqKey = resolveApiKey("groq", settings).trim();
     if (!isPlaceholderKey(openRouterKey)) {
-      modelsToAttempt.push({ model: "openrouter-llama-70b", key: openRouterKey });
+      modelsToAttempt.push({ model: "openrouter-llama-70b", key: openRouterKey, isPrimary: true });
     }
     if (!isPlaceholderKey(groqKey)) {
-      modelsToAttempt.push({ model: "groq", key: groqKey });
+      modelsToAttempt.push({ model: "groq", key: groqKey, isPrimary: true });
     }
   } else if (!isPlaceholder) {
-    modelsToAttempt.push({ model: activeModel, key: apiKey });
+    modelsToAttempt.push({ model: activeModel, key: apiKey, isPrimary: true });
   }
 
   const otherModels = ["groq", "gemini", "openai", "claude"].filter(
-    m => m !== activeModel && !(isLlama70bModelRequest(activeModel) && m === "groq")
+    (m) =>
+      m !== activeModel &&
+      !(isExplicitClaude && m === "claude") &&
+      !(isLlama70bModelRequest(activeModel) && m === "groq") &&
+      !(isExplicitVexaAgent && m === "groq")
   );
   for (const altModel of otherModels) {
     const altKey = resolveApiKey(altModel, settings);
     if (!isPlaceholderKey(altKey)) {
-      modelsToAttempt.push({ model: altModel, key: altKey });
+      modelsToAttempt.push({ model: altModel, key: altKey, isPrimary: false });
     }
   }
 
   // If no live models are configured at all, return safe mock response
   if (modelsToAttempt.length === 0) {
     const mockReply = getMockResponse(message, activeModel);
+    const displayModel = formatDisplayModelName(activeModel || "vexa-demo");
     return res.status(200).json({
       success: true,
       reply: mockReply,
       response: mockReply,
       text: mockReply,
-      model: activeModel || "vexa-demo",
+      model: displayModel,
+      modelUsed: displayModel,
       session_id: session_id || "",
       liveWeb: false
     });
@@ -1583,8 +1645,28 @@ async function handleChatRequest(req, res) {
 
   // Attempt generation with cascade fallback + automatic retry on transient 429/502/503/timeout
   let finalResponse = null;
-  let usedModel = activeModel || "llama-3.3-70b-versatile";
+  let usedModel = formatDisplayModelName(activeModel || "llama-3.3-70b-versatile");
   let lastAttemptError = null;
+
+  const formatOutcomeModelLabel = (candidate) => {
+    const baseLabel = formatDisplayModelName(candidate.model);
+    if (candidate.isPrimary) {
+      return baseLabel;
+    }
+    if (isExplicitNvidia) {
+      const fallbackName =
+        candidate.model === "groq"
+          ? "Groq Fallback"
+          : candidate.model === "gemini"
+            ? "Gemini Fallback"
+            : `${baseLabel} Fallback`;
+      return `${resolveNvidiaModelId(activeModel)} (NVIDIA Failed: ${primaryFailureReason || "Unavailable"} -> ${fallbackName})`;
+    }
+    if (isExplicitOpenAi || isExplicitClaude || isExplicitGemini || isExplicitVexaAgent) {
+      return `${baseLabel} (Fallback)`;
+    }
+    return baseLabel;
+  };
 
   for (let i = 0; i < modelsToAttempt.length; i += 1) {
     const candidate = modelsToAttempt[i];
@@ -1592,25 +1674,13 @@ async function handleChatRequest(req, res) {
       const candidateReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
       if (candidateReply && String(candidateReply).trim()) {
         finalResponse = String(candidateReply);
-        if (isNvidiaModelRequest(candidate.model)) {
-          usedModel = resolveNvidiaModelId(candidate.model);
-        } else if (isExplicitNvidia) {
-          const fallbackName =
-            candidate.model === "groq"
-              ? "Groq Fallback"
-              : candidate.model === "gemini"
-                ? "Gemini Fallback"
-                : `${candidate.model} Fallback`;
-          usedModel = `${resolveNvidiaModelId(activeModel)} (NVIDIA Failed: ${nvidiaFailureReason || "Unavailable"} -> ${fallbackName})`;
-        } else {
-          usedModel = candidate.model || usedModel;
-        }
+        usedModel = formatOutcomeModelLabel(candidate);
         break;
       }
     } catch (err) {
       lastAttemptError = err;
-      if (isNvidiaModelRequest(candidate.model)) {
-        nvidiaFailureReason = err?.status
+      if (candidate.isPrimary) {
+        primaryFailureReason = err?.status
           ? String(err.status)
           : sanitizeError(err?.message || "Error").slice(0, 60);
       }
@@ -1623,9 +1693,7 @@ async function handleChatRequest(req, res) {
           const retryReply = await executeAiGeneration(candidate.model, candidate.key, aiPayload);
           if (retryReply && String(retryReply).trim()) {
             finalResponse = String(retryReply);
-            usedModel = isNvidiaModelRequest(candidate.model)
-              ? resolveNvidiaModelId(candidate.model)
-              : candidate.model || usedModel;
+            usedModel = formatOutcomeModelLabel(candidate);
             break;
           }
         } catch (retryErr) {
@@ -1647,6 +1715,7 @@ async function handleChatRequest(req, res) {
       response: finalResponse,
       text: finalResponse,
       model: usedModel,
+      modelUsed: usedModel,
       session_id: session_id || "",
       liveWeb: liveWeb !== false
     });
@@ -1716,8 +1785,15 @@ async function handleGroqChatRequest(req, res) {
 
   trackUserRequestContext(userId, session_id, { model: requestedModel || "groq", agentMode: isGroqAgentMode, endpoint: "/api/groq-chat" });
 
-  // Never silently route an explicitly requested NVIDIA NIM model through Groq
-  if (isNvidiaModelRequest(requestedModel)) {
+  // Never silently route NVIDIA NIM, OpenAI, Claude, or Gemini requests through Groq
+  const lowerRequested = String(requestedModel || "").trim().toLowerCase();
+  if (
+    isNvidiaModelRequest(requestedModel) ||
+    lowerRequested === "openai" ||
+    lowerRequested === "claude" ||
+    lowerRequested === "anthropic" ||
+    lowerRequested === "gemini"
+  ) {
     return handleChatRequest(req, res);
   }
 
@@ -1845,12 +1921,16 @@ async function handleGroqChatRequest(req, res) {
         maxTokens: isVoiceTurn ? 420 : (isGroqAgentMode ? 2048 : 1024),
         temperature: isGroqAgentMode ? 0.35 : 0.7
       });
+      const resolvedModelLabel = reqModelLower === "vexa-agent-pro"
+        ? "VEXA-Agent-Pro"
+        : (orResult.model || OPENROUTER_LLAMA_70B_MODEL);
       return res.status(200).json({
         success: true,
         reply: orResult.content,
         response: orResult.content,
         text: orResult.content,
-        model: orResult.model || OPENROUTER_LLAMA_70B_MODEL,
+        model: resolvedModelLabel,
+        modelUsed: resolvedModelLabel,
         session_id: session_id || "",
         source: "openrouter",
         liveWeb: liveWeb !== false
@@ -1967,13 +2047,16 @@ async function handleGroqChatRequest(req, res) {
   }
 
   if (reply && String(reply).trim()) {
-    const resolvedModel = successfulModel || (hasImage ? "llama-4-scout-vision" : "llama-3.3-70b-versatile");
+    const resolvedModel = reqModelLower === "vexa-agent-pro"
+      ? "VEXA-Agent-Pro"
+      : (successfulModel || (hasImage ? "llama-4-scout-vision" : "llama-3.3-70b-versatile"));
     return res.status(200).json({
       success: true,
       reply,
       response: reply,
       text: reply,
       model: resolvedModel,
+      modelUsed: resolvedModel,
       session_id: session_id || "",
       source: "groq",
       liveWeb: liveWeb !== false
@@ -2002,13 +2085,14 @@ async function handleGroqChatRequest(req, res) {
         isVoiceTurn: Boolean(isVoiceTurn)
       });
       if (geminiReply && String(geminiReply).trim()) {
-        const resolvedModel = hasImage ? "gemini-2.5-flash (vision)" : "gemini-2.5-flash";
+        const resolvedModel = hasImage ? "gemini-2.5-flash (vision) (Fallback)" : "Gemini (Fallback)";
         return res.status(200).json({
           success: true,
           reply: geminiReply,
           response: geminiReply,
           text: geminiReply,
           model: resolvedModel,
+          modelUsed: resolvedModel,
           session_id: session_id || "",
           source: hasImage ? "gemini-multimodal" : "gemini-fallback",
           liveWeb: liveWeb !== false

@@ -93,11 +93,13 @@ function preprocessMarkdown(content) {
 function formatModelLabel(model) {
   if (!model || typeof model !== "string") return null;
   const lower = model.toLowerCase();
-  if (lower.includes("nvidia failed")) return model;
-  if (lower === "vexa-agent-pro") return "VEXA-Agent-Pro";
+  if (lower.includes("fallback") || lower.includes("nvidia failed") || lower.includes("->")) {
+    return model;
+  }
+  if (lower.includes("vexa-agent-pro")) return "VEXA-Agent-Pro";
   if (lower.includes("nemotron")) return "NVIDIA Nemotron";
   if (lower.includes("deepseek-r1")) return "DeepSeek R1";
-  if (lower.includes("qwen2.5-coder")) return "Qwen 2.5 Coder";
+  if (lower.includes("qwen2.5-coder") || lower.includes("qwen-coder")) return "Qwen 2.5 Coder";
   if (lower.includes("meta/llama-3.3-70b")) return "Llama 3.3 70B (NVIDIA)";
   if (lower.includes("llama-3.3-70b") || lower === "groq") return "Groq 70B";
   if (lower.includes("gpt-oss-20b") || lower === "groq-oss") return "Groq GPT-OSS 20B";
@@ -105,7 +107,7 @@ function formatModelLabel(model) {
   if (lower.includes("llama-4-scout")) return "Llama 4 Vision";
   if (lower.includes("gemini-2.5") || lower === "gemini") return "Gemini 2.5";
   if (lower.includes("gemini")) return "Gemini";
-  if (lower.includes("openai") || lower.includes("gpt-4")) return "OpenAI";
+  if (lower.includes("openai") || lower.includes("gpt-4")) return model.includes("OpenAI") ? model : "OpenAI";
   if (lower.includes("claude")) return "Claude";
   return model;
 }

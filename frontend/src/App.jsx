@@ -940,16 +940,15 @@ export default function App() {
       const effectiveLiveWeb = (effectiveAgentMode || effectiveModel === "vexa-agent-pro")
         ? false
         : (liveWeb !== false);
-      const isNvidiaModel = /^(nvidia|meta\/|deepseek-ai\/|qwen\/)/i.test(effectiveModel);
+      const isNvidiaModel = /^(nvidia|meta\/|deepseek|qwen)/i.test(effectiveModel);
       const isGroq =
         !isNvidiaModel && (
           effectiveModel === "groq" ||
           effectiveModel === "groq-oss" ||
-          effectiveModel === "vexa-agent-pro" ||
           effectiveModel === "hf" ||
           effectiveModel === "huggingface"
         );
-      const endpointPath = isGroq ? "/api/groq-chat" : (isNvidiaModel ? "/api/chat" : "/api/v1/chat");
+      const endpointPath = isGroq ? "/api/groq-chat" : "/api/chat";
 
       let promptMessage = effectivePromptText;
       let payloadAttachment = null;
@@ -973,12 +972,10 @@ export default function App() {
       }
 
       let groqModelParam = "llama-3.3-70b-versatile";
-      if (effectiveModel === "vexa-agent-pro") {
-        groqModelParam = "vexa-agent-pro";
-      } else if (effectiveModel === "groq-oss") {
+      if (effectiveModel === "groq-oss") {
         groqModelParam = "openai/gpt-oss-20b";
       } else if (effectiveModel === "groq" || effectiveModel === "groq-70b") {
-        groqModelParam = effectiveAgentMode ? "vexa-agent-pro" : "llama-3.3-70b-versatile";
+        groqModelParam = "llama-3.3-70b-versatile";
       }
 
       const requestPayload = {
@@ -1027,7 +1024,7 @@ export default function App() {
         timestamp: new Date().toISOString(),
         liveWeb: data.liveWeb || false,
         source: data.source || null,
-        model: data.model || effectiveModel
+        model: data.modelUsed || data.model || effectiveModel
       };
 
       setConversations((prev) => {
