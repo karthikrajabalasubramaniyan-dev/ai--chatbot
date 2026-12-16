@@ -6,6 +6,9 @@ const RAG_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const CHUNK_SIZE = 800;
 const CHUNK_OVERLAP = 150;
 const MAX_DOCUMENT_CHARS = 350000;
+const MIN_DIGITAL_PDF_CHARS = 80;
+const MAX_OCR_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
+const GEMINI_OCR_TIMEOUT_MS = 25000;
 
 const SUPPORTED_TEXT_EXTENSIONS = new Set([
   ".txt",
@@ -97,7 +100,83 @@ async function parsePdfBuffer(buffer) {
   throw new Error("Unsupported pdf-parse module export.");
 }
 
-async function extractTextFromUpload({ buffer, data, fileName = "document.txt", mimeType = "" }) {
+function normalizeExtractedText(rawText) {
+  return String(rawText || "")
+    .replace(/\u0000/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function extractPdfTextWithGeminiOcr(fileBuffer, geminiApiKey) {
+  const apiKey = String(
+    geminiApiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || ""
+  ).trim();
+  if (!apiKey || !Buffer.isBuffer(fileBuffer) || fileBuffer.length === 0) {
+    return "";
+  }
+  if (fileBuffer.length > MAX_OCR_PDF_BYTES) {
+    console.warn(`Skipped Gemini OCR: PDF size (${fileBuffer.length} bytes) exceeds 15MB limit.`);
+    return "";
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEMINI_OCR_TIMEOUT_MS);
+  try {
+    const base64Pdf = fileBuffer.toString("base64");
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: "application/pdf",
+                    data: base64Pdf
+                  }
+                },
+                {
+                  text: "Extract and transcribe all readable text, headings, questions, and tables from this scanned PDF verbatim. Do not summarize."
+                }
+              ]
+            }
+          ],
+          generationConfig: {
+            temperature: 0.1
+          }
+        }),
+        signal: controller.signal
+      }
+    );
+
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      console.warn(`Gemini PDF OCR HTTP ${response.status}:`, errBody.slice(0, 200));
+      return "";
+    }
+
+    const data = await response.json();
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const ocrText = parts
+      .map((part) => (typeof part?.text === "string" ? part.text : ""))
+      .join("\n")
+      .trim();
+
+    return ocrText;
+  } catch (err) {
+    console.warn("Gemini PDF OCR failed:", err?.name === "AbortError" ? "Timed out after 25000ms" : err?.message || err);
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function extractTextFromUpload({ buffer, data, fileName = "document.txt", mimeType = "", geminiApiKey = "" }) {
   const safeName = path.basename(String(fileName || "document.txt"));
   const ext = path.extname(safeName).toLowerCase();
   const mime = String(mimeType || "").toLowerCase();
@@ -112,26 +191,47 @@ async function extractTextFromUpload({ buffer, data, fileName = "document.txt", 
     throw new Error("Uploaded file is empty.");
   }
 
-  let rawText = "";
-  if (mime === "application/pdf" || ext === ".pdf") {
-    rawText = await parsePdfBuffer(fileBuffer);
+  const isPdf = mime === "application/pdf" || ext === ".pdf";
+  let ocrUsed = false;
+  let normalized = "";
+
+  if (isPdf) {
+    let rawDigital = "";
+    try {
+      rawDigital = await parsePdfBuffer(fileBuffer);
+    } catch (pdfErr) {
+      console.warn(`pdf-parse warning for ${safeName}:`, pdfErr?.message || pdfErr);
+      rawDigital = "";
+    }
+
+    normalized = normalizeExtractedText(rawDigital);
+
+    // Scanned / image-based PDF detection: fallback to Gemini 2.5 Flash multimodal OCR
+    if (normalized.length < MIN_DIGITAL_PDF_CHARS) {
+      const ocrRaw = await extractPdfTextWithGeminiOcr(fileBuffer, geminiApiKey);
+      const ocrNormalized = normalizeExtractedText(ocrRaw);
+      if (ocrNormalized) {
+        normalized = ocrNormalized;
+        ocrUsed = true;
+      }
+    }
+
+    if (!normalized) {
+      throw new Error("No readable text found in this scanned PDF.");
+    }
   } else if (SUPPORTED_TEXT_EXTENSIONS.has(ext) || mime.startsWith("text/") || mime === "application/json") {
-    rawText = fileBuffer.toString("utf8");
+    normalized = normalizeExtractedText(fileBuffer.toString("utf8"));
+    if (!normalized) {
+      throw new Error(`No readable text could be extracted from ${safeName}.`);
+    }
   } else {
     throw new Error(`Unsupported file type "${ext || mime || "unknown"}". Supported formats: PDF, TXT, MD, JS, PY, JSON.`);
   }
 
-  const normalized = String(rawText || "")
-    .replace(/\u0000/g, "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-
-  if (!normalized) {
-    throw new Error(`No readable text could be extracted from ${safeName}.`);
-  }
-
-  return normalized.slice(0, MAX_DOCUMENT_CHARS);
+  return {
+    text: normalized.slice(0, MAX_DOCUMENT_CHARS),
+    ocrUsed
+  };
 }
 
 function chunkDocumentText(text, docName) {
@@ -226,22 +326,32 @@ function vectorCosineSimilarity(a, b) {
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
-async function indexUserDocument(userId, { buffer, data, fileName, mimeType, extractedText }) {
+async function indexUserDocument(userId, { buffer, data, fileName, mimeType, extractedText, geminiApiKey = "" }) {
   pruneExpiredUsers();
 
   const uid = normalizeUserKey(userId);
   const safeDocName = path.basename(String(fileName || "document.txt"));
 
   let textContent = typeof extractedText === "string" ? extractedText.trim() : "";
+  let ocrUsed = false;
+
   if (!textContent) {
-    textContent = await extractTextFromUpload({ buffer, data, fileName: safeDocName, mimeType });
+    const extracted = await extractTextFromUpload({
+      buffer,
+      data,
+      fileName: safeDocName,
+      mimeType,
+      geminiApiKey
+    });
+    textContent = extracted.text;
+    ocrUsed = Boolean(extracted.ocrUsed);
   } else {
-    textContent = textContent.replace(/\u0000/g, "").replace(/\r\n/g, "\n").slice(0, MAX_DOCUMENT_CHARS);
+    textContent = normalizeExtractedText(textContent).slice(0, MAX_DOCUMENT_CHARS);
   }
 
   const chunks = chunkDocumentText(textContent, safeDocName);
   if (chunks.length === 0) {
-    throw new Error(`Document "${safeDocName}" yielded 0 indexable chunks.`);
+    throw new Error("No readable text found in this scanned PDF.");
   }
 
   if (!userRagStore.has(uid) && userRagStore.size >= MAX_RAG_USERS) {
@@ -255,6 +365,7 @@ async function indexUserDocument(userId, { buffer, data, fileName, mimeType, ext
   filteredDocs.push({
     docName: safeDocName,
     indexedAt: now,
+    ocrUsed,
     chunks
   });
 
@@ -273,10 +384,12 @@ async function indexUserDocument(userId, { buffer, data, fileName, mimeType, ext
     ok: true,
     docName: safeDocName,
     chunkCount: chunks.length,
+    ocrUsed,
     preview,
     docs: filteredDocs.map((d) => ({
       docName: d.docName,
       chunkCount: d.chunks.length,
+      ocrUsed: Boolean(d.ocrUsed),
       indexedAt: d.indexedAt
     }))
   };
@@ -321,6 +434,7 @@ function getUserDocumentsSummary(userId) {
     .map((d) => ({
       docName: d.docName,
       chunkCount: d.chunks.length,
+      ocrUsed: Boolean(d.ocrUsed),
       indexedAt: d.indexedAt
     }));
 }
@@ -450,6 +564,7 @@ function clearUserDocuments(userId, docName = "") {
       remainingDocs: entry.docs.map((d) => ({
         docName: d.docName,
         chunkCount: d.chunks.length,
+        ocrUsed: Boolean(d.ocrUsed),
         indexedAt: d.indexedAt
       }))
     };

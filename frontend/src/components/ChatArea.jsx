@@ -380,14 +380,20 @@ export default function ChatArea({
       } else {
         setRagDocs((prev) => [
           ...prev.filter((d) => d.docName !== data.docName),
-          { docName: data.docName, chunkCount: data.chunkCount, preview: data.preview }
+          {
+            docName: data.docName,
+            chunkCount: data.chunkCount,
+            ocrUsed: Boolean(data.ocrUsed),
+            preview: data.preview
+          }
         ].slice(-3));
       }
       if (fileInputRef.current) fileInputRef.current.value = "";
     } catch (err) {
-      console.warn("RAG upload failed, falling back cleanly:", err);
-      setRagError(err?.message || "Failed to index document.");
-      setTimeout(() => setRagError(""), 4000);
+      console.warn("RAG upload failed:", err);
+      const errMsg = err?.message || "Failed to index document.";
+      setRagError(errMsg);
+      setTimeout(() => setRagError(""), 5000);
       if (fileInputRef.current) fileInputRef.current.value = "";
     } finally {
       setIsIndexingRag(false);
@@ -560,6 +566,16 @@ export default function ChatArea({
         </div>
       )}
 
+      {ragError && (
+        <div
+          className="vexa-share-toast"
+          role="alert"
+          style={{ borderColor: "rgba(239, 68, 68, 0.55)", color: "#fca5a5" }}
+        >
+          <span>⚠️ {ragError}</span>
+        </div>
+      )}
+
       {/* Main Message Stream */}
       <div className="message-stream-container">
         {messages.length === 0 ? (
@@ -677,7 +693,7 @@ export default function ChatArea({
                   title={doc.preview ? `Indexed preview: ${doc.preview}` : doc.docName}
                 >
                   <span>
-                    📄 {doc.docName} ({doc.chunkCount} {doc.chunkCount === 1 ? "chunk" : "chunks"})
+                    📄 {doc.docName} ({doc.ocrUsed ? "OCR • " : ""}{doc.chunkCount} {doc.chunkCount === 1 ? "chunk" : "chunks"})
                   </span>
                   <button
                     type="button"

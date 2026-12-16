@@ -4354,16 +4354,18 @@ app.post(["/api/rag/upload", "/api/v1/rag/upload"], upload.any(), async (req, re
       return res.status(400).json({ ok: false, error: "File upload or base64 data is required." });
     }
 
+    const geminiKey = resolveApiKey("gemini", readSettings(userId));
     const result = await ragEngine.indexUserDocument(userId, {
       buffer,
       data,
       fileName: fileName || "document.txt",
       mimeType,
-      extractedText
+      extractedText,
+      geminiApiKey: isPlaceholderKey(geminiKey) ? "" : geminiKey
     });
 
     console.log(
-      `[RAG] Indexed "${result.docName}" (${result.chunkCount} chunks) for uid=${userId}`
+      `[RAG] Indexed "${result.docName}" (${result.chunkCount} chunks${result.ocrUsed ? ", Gemini OCR" : ""}) for uid=${userId}`
     );
 
     return res.status(200).json(result);
