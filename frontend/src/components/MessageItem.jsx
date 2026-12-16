@@ -13,7 +13,10 @@ import {
   FolderOpen,
   ThumbsUp,
   ThumbsDown,
-  X
+  X,
+  ChevronDown,
+  ChevronRight,
+  Sparkles
 } from "lucide-react";
 import { playNeuralTTS, stopAudio, subscribeAudioState, getPreferredVoiceLang } from "../utils/audioService";
 import { extractProjectFiles } from "../utils/projectParser";
@@ -328,6 +331,7 @@ export default function MessageItem({
   const [downNote, setDownNote] = useState("");
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const [feedbackSaved, setFeedbackSaved] = useState(false);
+  const [showAgentSteps, setShowAgentSteps] = useState(false);
   const downPopoverRef = useRef(null);
 
   useEffect(() => {
@@ -549,6 +553,35 @@ export default function MessageItem({
             </span>
           )}
         </div>
+
+        {/* Collapsible Multi-Step Agent Execution Trace */}
+        {Array.isArray(message.agentSteps) && message.agentSteps.length > 0 && (
+          <div className="agent-steps-container">
+            <button
+              type="button"
+              className={`agent-steps-toggle-pill ${showAgentSteps ? "open" : ""}`}
+              onClick={() => setShowAgentSteps((prev) => !prev)}
+              aria-expanded={showAgentSteps}
+            >
+              <Sparkles size={12} className="agent-steps-spark" />
+              <span>Agent Steps ({message.agentSteps.length})</span>
+              {showAgentSteps ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+
+            {showAgentSteps && (
+              <ol className="agent-steps-trace-list">
+                {message.agentSteps.map((step, idx) => (
+                  <li key={idx} className="agent-steps-trace-item">
+                    <span className="agent-steps-check" aria-hidden="true">
+                      <Check size={11} />
+                    </span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        )}
 
         {/* Borderless Editorial Markdown Body */}
         <div className="ai-response-content markdown-content">

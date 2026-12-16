@@ -1024,7 +1024,8 @@ export default function App() {
         timestamp: new Date().toISOString(),
         liveWeb: data.liveWeb || false,
         source: data.source || null,
-        model: data.modelUsed || data.model || effectiveModel
+        model: data.modelUsed || data.model || effectiveModel,
+        agentSteps: Array.isArray(data.agentSteps) && data.agentSteps.length > 0 ? data.agentSteps : null
       };
 
       setConversations((prev) => {

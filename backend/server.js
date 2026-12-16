@@ -5,6 +5,8 @@ const fs = require("fs");
 const zlib = require("zlib");
 const dns = require("dns/promises");
 const multer = require("multer");
+const ragEngine = require("./ragEngine");
+const { runMultiStepAgent } = require("./agentLoop");
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 }
@@ -1770,6 +1772,69 @@ async function handleChatRequest(req, res) {
     return baseLabel;
   };
 
+  // Multi-Step Tool-Calling Agent Loop when Agent Mode or VEXA-Agent-Pro is active
+  if (isAgentActive) {
+    const agentOutcome = await runMultiStepAgent({
+      userId,
+      message: message || "Please analyze this image in detail.",
+      history: conversationHistory,
+      attachment: finalAttachment,
+      liveWeb: liveWeb !== false,
+      customInstructions: effectiveCustomInstructions,
+      gemSystemPrompt: gemSystemPrompt || "",
+      preferredLanguage: effectivePreferredLanguage,
+      isVoiceTurn: Boolean(isVoiceTurn),
+      modelsToAttempt,
+      formatOutcomeModelLabel,
+      ragEngine,
+      fetchLiveSearchContext,
+      executeAiGeneration,
+      resolveApiKey,
+      readSettings,
+      isPlaceholderKey,
+      sanitizeError,
+      isTransientProviderError
+    });
+
+    if (agentOutcome.reply && String(agentOutcome.reply).trim()) {
+      const resolvedAgentModel =
+        isExplicitVexaAgent && agentOutcome.usedModel && !String(agentOutcome.usedModel).includes("Fallback")
+          ? "VEXA-Agent-Pro"
+          : (agentOutcome.usedModel || usedModel);
+      return res.status(200).json({
+        success: true,
+        reply: agentOutcome.reply,
+        response: agentOutcome.reply,
+        text: agentOutcome.reply,
+        model: resolvedAgentModel,
+        modelUsed: resolvedAgentModel,
+        agentSteps: agentOutcome.agentSteps,
+        usedDocs: agentOutcome.usedDocs,
+        session_id: session_id || "",
+        liveWeb: Boolean(agentOutcome.usedWeb)
+      });
+    }
+    lastAttemptError = agentOutcome.lastError || lastAttemptError;
+  }
+
+  // Standard RAG Context Injection (when user has active indexed documents in non-agent chat)
+  if (ragEngine.hasUserDocuments(userId) && aiPayload.message) {
+    try {
+      const geminiKey = resolveApiKey("gemini", settings);
+      const chunks = await ragEngine.retrieveRelevantChunks(userId, aiPayload.message, 4, {
+        geminiApiKey: isPlaceholderKey(geminiKey) ? "" : geminiKey
+      });
+      if (chunks.length > 0) {
+        const ragContext = chunks
+          .map((c) => `[Doc: ${c.docName} | Chunk #${c.chunkIndex + 1}]\n${c.text}`)
+          .join("\n\n");
+        aiPayload.message = `${aiPayload.message}\n\n---\nUPLOADED DOCUMENT CONTEXT (cite using [Doc: <fileName>]):\n${ragContext}\n---`;
+      }
+    } catch (ragErr) {
+      console.warn("Standard chat RAG retrieval skipped:", sanitizeError(ragErr.message));
+    }
+  }
+
   for (let i = 0; i < modelsToAttempt.length; i += 1) {
     const candidate = modelsToAttempt[i];
     try {
@@ -1887,9 +1952,10 @@ async function handleGroqChatRequest(req, res) {
 
   trackUserRequestContext(userId, session_id, { model: requestedModel || "groq", agentMode: isGroqAgentMode, endpoint: "/api/groq-chat" });
 
-  // Never silently route NVIDIA NIM, OpenAI, Claude, or Gemini requests through Groq
+  // Route NVIDIA NIM, OpenAI, Claude, Gemini, or Agent Mode / VEXA-Agent-Pro through handleChatRequest (which runs the multi-step Agent Loop)
   const lowerRequested = String(requestedModel || "").trim().toLowerCase();
   if (
+    isGroqAgentMode ||
     isNvidiaModelRequest(requestedModel) ||
     lowerRequested === "openai" ||
     lowerRequested === "claude" ||
@@ -1958,12 +2024,29 @@ async function handleGroqChatRequest(req, res) {
     });
   }
 
-  // Live search context helper for Groq/OpenRouter (Tavily with Wikipedia fallback)
+  // Live search context + optional RAG document context for regular Groq chat
   let liveCtx = "";
   if (liveWeb !== false && !hasImage) {
     try {
       liveCtx = await fetchLiveSearchContext(effectiveMessage);
     } catch (_) { }
+  }
+
+  let ragCtx = "";
+  if (ragEngine.hasUserDocuments(userId)) {
+    try {
+      const geminiKey = resolveApiKey("gemini", userSettings);
+      const chunks = await ragEngine.retrieveRelevantChunks(userId, effectiveMessage, 4, {
+        geminiApiKey: isPlaceholderKey(geminiKey) ? "" : geminiKey
+      });
+      if (chunks.length > 0) {
+        ragCtx = `\n\n---\nUPLOADED DOCUMENT CONTEXT (cite using [Doc: <fileName>]):\n${chunks
+          .map((c) => `[Doc: ${c.docName} | Chunk #${c.chunkIndex + 1}]\n${c.text}`)
+          .join("\n\n")}\n---`;
+      }
+    } catch (ragErr) {
+      console.warn("Groq chat RAG retrieval skipped:", sanitizeError(ragErr.message));
+    }
   }
 
   const messages = [
@@ -1993,7 +2076,7 @@ async function handleGroqChatRequest(req, res) {
     });
   }
 
-  const promptText = liveCtx ? `${effectiveMessage}${liveCtx}` : effectiveMessage;
+  const promptText = `${effectiveMessage}${ragCtx || ""}${liveCtx || ""}`;
   const userContent = hasImage
     ? [
       { type: "text", text: promptText },
@@ -4250,6 +4333,64 @@ app.post(["/api/validate-email", "/api/v1/validate-email", "/api/verify-email-do
       error: msg
     });
   }
+});
+
+// -------------------------------------------------------------
+// LIGHTWEIGHT PDF / TEXT RAG ENDPOINTS (/api/rag/upload, /api/rag/clear, /api/rag/status)
+// -------------------------------------------------------------
+app.post(["/api/rag/upload", "/api/v1/rag/upload"], upload.any(), async (req, res) => {
+  try {
+    const userId = extractUserId(req) || "anon";
+    const uploadedFile = Array.isArray(req.files) && req.files.length > 0 ? req.files[0] : null;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+
+    const fileName = uploadedFile?.originalname || body.fileName || "";
+    const mimeType = uploadedFile?.mimetype || body.mimeType || "";
+    const buffer = uploadedFile?.buffer || null;
+    const data = body.data || "";
+    const extractedText = body.extractedText || "";
+
+    if (!fileName && !buffer && !data && !extractedText) {
+      return res.status(400).json({ ok: false, error: "File upload or base64 data is required." });
+    }
+
+    const result = await ragEngine.indexUserDocument(userId, {
+      buffer,
+      data,
+      fileName: fileName || "document.txt",
+      mimeType,
+      extractedText
+    });
+
+    console.log(
+      `[RAG] Indexed "${result.docName}" (${result.chunkCount} chunks) for uid=${userId}`
+    );
+
+    return res.status(200).json(result);
+  } catch (err) {
+    console.error("RAG upload failed:", sanitizeError(err.message));
+    return res.status(400).json({
+      ok: false,
+      error: sanitizeError(err.message) || "Failed to index uploaded document."
+    });
+  }
+});
+
+app.get(["/api/rag/status", "/api/v1/rag/status"], (req, res) => {
+  const userId = extractUserId(req) || "anon";
+  return res.status(200).json({
+    ok: true,
+    docs: ragEngine.getUserDocumentsSummary(userId)
+  });
+});
+
+app.delete(["/api/rag/clear", "/api/v1/rag/clear"], (req, res) => {
+  const userId = extractUserId(req) || "anon";
+  const docName = typeof req.query?.docName === "string"
+    ? req.query.docName
+    : (typeof req.body?.docName === "string" ? req.body.docName : "");
+  const cleared = ragEngine.clearUserDocuments(userId, docName);
+  return res.status(200).json(cleared);
 });
 
 // Optional YouTube Data API lookup when YOUTUBE_API_KEY is configured in .env

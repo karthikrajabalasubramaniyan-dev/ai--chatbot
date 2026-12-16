@@ -5698,3 +5698,103 @@ body.light-mode .markdown-content tbody tr:hover td {
   background: var(--bg-popover);
   color: var(--text-strong);
 }
+
+/* ==========================================================================
+   RAG DOCUMENT CHIP & MULTI-STEP AGENT TRACE PILL
+   ========================================================================== */
+.active-tool-chip.rag-doc {
+  color: #a78bfa;
+  background: rgba(139, 92, 246, 0.13);
+  border-color: rgba(139, 92, 246, 0.34);
+  max-width: 100%;
+}
+
+.active-tool-chip.rag-doc > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+[data-theme="light"] .active-tool-chip.rag-doc {
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.1);
+  border-color: rgba(124, 58, 237, 0.32);
+}
+
+.agent-steps-container {
+  margin: 4px 0 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.agent-steps-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.agent-steps-toggle-pill:hover,
+.agent-steps-toggle-pill.open {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.36);
+  color: #10b981;
+}
+
+[data-theme="light"] .agent-steps-toggle-pill:hover,
+[data-theme="light"] .agent-steps-toggle-pill.open {
+  color: #047857;
+}
+
+.agent-steps-spark {
+  color: #10b981;
+  flex-shrink: 0;
+}
+
+.agent-steps-trace-list {
+  margin: 0;
+  padding: 10px 14px;
+  list-style: none;
+  border-radius: 12px;
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: min(520px, 100%);
+  box-sizing: border-box;
+  animation: fadeIn 0.15s ease-out;
+}
+
+.agent-steps-trace-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--text-main);
+  line-height: 1.4;
+}
+
+.agent-steps-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+  flex-shrink: 0;
+}

@@ -144,11 +144,31 @@ export default function ChatArea({
     }
   }, [effectiveAgentMode, inputModel]);
 
-  // PDF & Image Attachment States
+  // PDF, Text RAG & Image Attachment States
   const [selectedFile, setSelectedFile] = useState(null);
   const [isParsing, setIsParsing] = useState(false);
   const [extractedText, setExtractedText] = useState("");
   const [base64Data, setBase64Data] = useState("");
+  const [ragDocs, setRagDocs] = useState([]);
+  const [isIndexingRag, setIsIndexingRag] = useState(false);
+  const [ragError, setRagError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${API_BASE}/api/rag/status`, {
+      headers: userId ? { "X-User-Id": userId } : undefined
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.ok && Array.isArray(data.docs)) {
+          setRagDocs(data.docs);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [userId]);
 
   const fileInputRef = useRef(null);
   const [voiceLanguage, setVoiceLanguage] = useState("en-US");
@@ -309,18 +329,22 @@ export default function ChatArea({
 
   const handleFileChange = async (file) => {
     if (!file) return;
-    const isPdf = file.type === "application/pdf";
+    const lowerName = (file.name || "").toLowerCase();
+    const isPdf = file.type === "application/pdf" || lowerName.endsWith(".pdf");
     const isImage = file.type.startsWith("image/");
+    const isTextDoc =
+      /\.(txt|md|markdown|js|jsx|ts|tsx|py|json|csv)$/i.test(lowerName) ||
+      file.type.startsWith("text/") ||
+      file.type === "application/json";
 
-    if (!isPdf && !isImage) {
-      alert("Only PDF documents and image files are supported.");
+    if (!isPdf && !isImage && !isTextDoc) {
+      alert("Supported formats: PDF, TXT, MD, JS, PY, JSON, or Images.");
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
-    setSelectedFile(file);
-
     if (isImage) {
+      setSelectedFile(file);
       setIsParsing(false);
       const reader = new FileReader();
       reader.onload = (e) => {
@@ -330,36 +354,55 @@ export default function ChatArea({
       };
       reader.readAsDataURL(file);
       setExtractedText("");
-    } else if (isPdf) {
-      setIsParsing(true);
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const base64 = e.target.result.split(",")[1];
-        setBase64Data(base64);
-      };
-      reader.readAsDataURL(file);
+      return;
+    }
 
-      try {
-        const arrayBuffer = await file.arrayBuffer();
-        const pdfjsLib = window["pdfjs-dist/build/pdf"];
-        if (!pdfjsLib) throw new Error("PDF.js library is not loaded.");
-        pdfjsLib.GlobalWorkerOptions.workerSrc =
-          "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    // Upload document (.pdf, .txt, .md, code, json) to lightweight backend RAG engine
+    setRagError("");
+    setIsIndexingRag(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      if (userId) formData.append("userId", userId);
 
-        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-        let text = "";
-        for (let i = 1; i <= pdf.numPages; i++) {
-          const page = await pdf.getPage(i);
-          const content = await page.getTextContent();
-          const strings = content.items.map((item) => item.str);
-          text += strings.join(" ") + "\n";
-        }
-        setExtractedText(text);
-      } catch (err) {
-        console.error("PDF text extraction failed:", err);
-      } finally {
-        setIsParsing(false);
+      const res = await fetch(`${API_BASE}/api/rag/upload`, {
+        method: "POST",
+        headers: userId ? { "X-User-Id": userId } : undefined,
+        body: formData
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `RAG upload failed (HTTP ${res.status})`);
       }
+
+      if (Array.isArray(data.docs) && data.docs.length > 0) {
+        setRagDocs(data.docs);
+      } else {
+        setRagDocs((prev) => [
+          ...prev.filter((d) => d.docName !== data.docName),
+          { docName: data.docName, chunkCount: data.chunkCount, preview: data.preview }
+        ].slice(-3));
+      }
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    } catch (err) {
+      console.warn("RAG upload failed, falling back cleanly:", err);
+      setRagError(err?.message || "Failed to index document.");
+      setTimeout(() => setRagError(""), 4000);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    } finally {
+      setIsIndexingRag(false);
+    }
+  };
+
+  const handleRemoveRagDoc = async (docName) => {
+    setRagDocs((prev) => prev.filter((d) => d.docName !== docName));
+    try {
+      await fetch(`${API_BASE}/api/rag/clear?docName=${encodeURIComponent(docName)}`, {
+        method: "DELETE",
+        headers: userId ? { "X-User-Id": userId } : undefined
+      });
+    } catch (err) {
+      console.warn("Failed to clear RAG document:", err);
     }
   };
 
@@ -613,13 +656,41 @@ export default function ChatArea({
               const file = e.target.files[0];
               if (file) handleFileChange(file);
             }}
-            accept="application/pdf,image/*"
+            accept="application/pdf,.txt,.md,.js,.py,.json,image/*"
             style={{ display: "none" }}
           />
 
-          {/* Active Tool Indicator Chips (Dismissible) */}
-          {(isAgentActive || imageMode || liveWebEnabled) && (
-            <div className="composer-active-chips" role="list" aria-label="Active tools">
+          {/* Active Tool & Indexed Document Chips (Dismissible) */}
+          {(isAgentActive || imageMode || liveWebEnabled || ragDocs.length > 0 || isIndexingRag) && (
+            <div className="composer-active-chips" role="list" aria-label="Active tools and documents">
+              {isIndexingRag && (
+                <span className="active-tool-chip rag-doc indexing" role="listitem">
+                  <span>⏳ Indexing document...</span>
+                </span>
+              )}
+
+              {ragDocs.map((doc) => (
+                <span
+                  key={doc.docName}
+                  className="active-tool-chip rag-doc"
+                  role="listitem"
+                  title={doc.preview ? `Indexed preview: ${doc.preview}` : doc.docName}
+                >
+                  <span>
+                    📄 {doc.docName} ({doc.chunkCount} {doc.chunkCount === 1 ? "chunk" : "chunks"})
+                  </span>
+                  <button
+                    type="button"
+                    className="active-tool-chip-dismiss"
+                    onClick={() => handleRemoveRagDoc(doc.docName)}
+                    title={`Remove ${doc.docName} from context`}
+                    aria-label={`Remove ${doc.docName}`}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+
               {isAgentActive && (
                 <span className="active-tool-chip agent" role="listitem">
                   <Code size={12} />
@@ -677,18 +748,20 @@ export default function ChatArea({
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={
-              isParsing
-                ? "Parsing document..."
-                : voiceStatus === "listening"
-                  ? "Listening... Click microphone to finish speaking..."
-                  : voiceStatus === "processing"
-                    ? "Transcribing voice input..."
-                    : imageMode
-                      ? "Describe the image you want VEXA to generate..."
-                      : t("composerPlaceholder")
+              isIndexingRag
+                ? "Indexing document for RAG..."
+                : isParsing
+                  ? "Parsing document..."
+                  : voiceStatus === "listening"
+                    ? "Listening... Click microphone to finish speaking..."
+                    : voiceStatus === "processing"
+                      ? "Transcribing voice input..."
+                      : imageMode
+                        ? "Describe the image you want VEXA to generate..."
+                        : t("composerPlaceholder")
             }
             className={`command-textarea ${voiceStatus === "listening" ? "textarea-listening" : ""} ${voiceStatus === "processing" ? "textarea-processing" : ""}`}
-            disabled={isLoading || voiceStatus === "processing" || isParsing}
+            disabled={isLoading || voiceStatus === "processing" || isParsing || isIndexingRag}
           />
 
           {/* Clean Single-Row Bottom Action Bar */}
@@ -706,7 +779,7 @@ export default function ChatArea({
                         setIsToolsMenuOpen(false);
                         fileInputRef.current?.click();
                       }}
-                      disabled={isLoading || isParsing || voiceStatus === "listening"}
+                      disabled={isLoading || isParsing || isIndexingRag || voiceStatus === "listening"}
                     >
                       <span className="composer-tools-item-icon">
                         <Paperclip size={15} />
@@ -715,7 +788,7 @@ export default function ChatArea({
                         <span className="composer-tools-item-title">
                           {selectedFile ? selectedFile.name : "Attach File / Image"}
                         </span>
-                        <span className="composer-tools-item-desc">PDF document or image</span>
+                        <span className="composer-tools-item-desc">PDF, TXT, MD, Code, or Image</span>
                       </span>
                     </button>
 
@@ -922,9 +995,9 @@ export default function ChatArea({
           </div>
         </div>
 
-        {voiceError ? (
+        {(voiceError || ragError) ? (
           <p className="input-disclaimer voice-error-text">
-            ⚠️ {voiceError}
+            ⚠️ {voiceError || ragError}
           </p>
         ) : (
           <p className="input-disclaimer">
