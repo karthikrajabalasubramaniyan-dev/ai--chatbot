@@ -6,7 +6,8 @@ const RAG_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const CHUNK_SIZE = 800;
 const CHUNK_OVERLAP = 150;
 const MAX_DOCUMENT_CHARS = 350000;
-const MIN_DIGITAL_PDF_CHARS = 80;
+const MIN_DIGITAL_PDF_CHARS = 150;
+const MIN_DIGITAL_PDF_WORDS = 25;
 const MAX_OCR_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
 const GEMINI_OCR_TIMEOUT_MS = 25000;
 
@@ -108,72 +109,108 @@ function normalizeExtractedText(rawText) {
     .trim();
 }
 
+function stripPdfPageMarkers(rawText) {
+  return String(rawText || "")
+    .replace(/--\s*\d+\s*of\s*\d+\s*--/gi, " ")
+    .replace(/\u000c/g, " ")
+    .trim();
+}
+
+function measureMeaningfulPdfText(rawText) {
+  const withoutMarkers = stripPdfPageMarkers(rawText);
+  const alphaNumOnly = withoutMarkers.replace(/[^a-zA-Z0-9\u0B80-\u0BFF]/g, "");
+  const realWords = withoutMarkers.match(/[a-zA-Z0-9\u0B80-\u0BFF]{2,}/g) || [];
+  return {
+    withoutMarkers: normalizeExtractedText(withoutMarkers),
+    alphaNumChars: alphaNumOnly.length,
+    wordCount: realWords.length
+  };
+}
+
 async function extractPdfTextWithGeminiOcr(fileBuffer, geminiApiKey) {
   const apiKey = String(
     geminiApiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || ""
   ).trim();
-  if (!apiKey || !Buffer.isBuffer(fileBuffer) || fileBuffer.length === 0) {
+  if (!apiKey) {
+    console.error("Gemini PDF OCR failed: missing GEMINI_API_KEY.");
+    return "";
+  }
+  if (!Buffer.isBuffer(fileBuffer) || fileBuffer.length === 0) {
     return "";
   }
   if (fileBuffer.length > MAX_OCR_PDF_BYTES) {
-    console.warn(`Skipped Gemini OCR: PDF size (${fileBuffer.length} bytes) exceeds 15MB limit.`);
+    console.error(`Gemini PDF OCR skipped: PDF size (${fileBuffer.length} bytes) exceeds 15MB limit.`);
     return "";
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GEMINI_OCR_TIMEOUT_MS);
-  try {
-    const base64Pdf = fileBuffer.toString("base64");
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: "application/pdf",
-                    data: base64Pdf
+  const base64Pdf = fileBuffer.toString("base64");
+  const candidateOcrModels = ["gemini-2.5-flash", "gemini-2.0-flash"];
+
+  for (const modelId of candidateOcrModels) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), GEMINI_OCR_TIMEOUT_MS);
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "application/pdf",
+                      data: base64Pdf
+                    }
+                  },
+                  {
+                    text: "Extract and transcribe all readable text, headings, questions, and tables from this scanned PDF verbatim. Do not summarize."
                   }
-                },
-                {
-                  text: "Extract and transcribe all readable text, headings, questions, and tables from this scanned PDF verbatim. Do not summarize."
-                }
-              ]
+                ]
+              }
+            ],
+            generationConfig: {
+              temperature: 0.1
             }
-          ],
-          generationConfig: {
-            temperature: 0.1
-          }
-        }),
-        signal: controller.signal
+          }),
+          signal: controller.signal
+        }
+      );
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => "");
+        console.error(`Gemini PDF OCR failed (${modelId} HTTP ${response.status}):`, errBody.slice(0, 300));
+        if (response.status === 404 || response.status === 400) {
+          continue;
+        }
+        return "";
       }
-    );
 
-    if (!response.ok) {
-      const errBody = await response.text().catch(() => "");
-      console.warn(`Gemini PDF OCR HTTP ${response.status}:`, errBody.slice(0, 200));
-      return "";
+      const data = await response.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const ocrText = parts
+        .map((part) => (typeof part?.text === "string" ? part.text : ""))
+        .join("\n")
+        .trim();
+
+      if (ocrText) {
+        return ocrText;
+      }
+      console.error(`Gemini PDF OCR (${modelId}) returned empty candidate text.`);
+    } catch (err) {
+      console.error(
+        `Gemini PDF OCR error (${modelId}):`,
+        err?.name === "AbortError" ? "Timed out after 25000ms" : err?.message || err
+      );
+    } finally {
+      clearTimeout(timer);
     }
-
-    const data = await response.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const ocrText = parts
-      .map((part) => (typeof part?.text === "string" ? part.text : ""))
-      .join("\n")
-      .trim();
-
-    return ocrText;
-  } catch (err) {
-    console.warn("Gemini PDF OCR failed:", err?.name === "AbortError" ? "Timed out after 25000ms" : err?.message || err);
-    return "";
-  } finally {
-    clearTimeout(timer);
   }
+
+  return "";
 }
 
 async function extractTextFromUpload({ buffer, data, fileName = "document.txt", mimeType = "", geminiApiKey = "" }) {
@@ -204,16 +241,22 @@ async function extractTextFromUpload({ buffer, data, fileName = "document.txt", 
       rawDigital = "";
     }
 
-    normalized = normalizeExtractedText(rawDigital);
+    const digitalStats = measureMeaningfulPdfText(rawDigital);
+    const needsOcr =
+      digitalStats.alphaNumChars < MIN_DIGITAL_PDF_CHARS ||
+      digitalStats.wordCount < MIN_DIGITAL_PDF_WORDS;
 
-    // Scanned / image-based PDF detection: fallback to Gemini 2.5 Flash multimodal OCR
-    if (normalized.length < MIN_DIGITAL_PDF_CHARS) {
+    if (needsOcr) {
       const ocrRaw = await extractPdfTextWithGeminiOcr(fileBuffer, geminiApiKey);
       const ocrNormalized = normalizeExtractedText(ocrRaw);
       if (ocrNormalized) {
         normalized = ocrNormalized;
         ocrUsed = true;
+      } else if (digitalStats.alphaNumChars > 0 && digitalStats.wordCount >= 5) {
+        normalized = digitalStats.withoutMarkers;
       }
+    } else {
+      normalized = normalizeExtractedText(stripPdfPageMarkers(rawDigital));
     }
 
     if (!normalized) {
